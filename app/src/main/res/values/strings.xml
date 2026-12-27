@@ -1,0 +1,43 @@
+<resources>
+    <string name="app_name">VaultPass</string>
+    <string name="nav_vault">Vault</string>
+    <string name="nav_files">Files</string>
+    <string name="nav_transfer">Transfer</string>
+    <string name="nav_security">Security</string>
+
+    <string name="lock_title">VaultPass Locked</string>
+    <string name="lock_subtitle">Authenticate to decrypt your passes, codes, and protected files.</string>
+    <string name="lock_unlock_button">Unlock with Biometrics</string>
+    <string name="lock_unlock_fallback">Unlock Vault</string>
+    <string name="lock_hardware_badge">AES-256-GCM · Hardware Keystore</string>
+
+    <string name="empty_vault_title">Your encrypted vault is empty</string>
+    <string name="empty_vault_subtitle">Transfer passes from Google Wallet or import any file type—PKPASS, PDF, JSON, CSV, images, archives, or documents.</string>
+    <string name="action_add_pass">Add Pass</string>
+    <string name="action_import_any">Import Any File</string>
+    <string name="action_export_encrypted">Export Encrypted Backup</string>
+    <string name="action_restore_encrypted">Restore Encrypted Backup</string>
+
+    <string name="transfer_banner_title">Google Wallet Migration Hub</string>
+    <string name="transfer_banner_subtitle">Android sandboxes Google Wallet for your safety, so third-party apps cannot read its private database directly. Follow these steps to securely copy every pass and lock down Google Wallet.</string>
+    <string name="action_open_google_wallet">Open Google Wallet</string>
+    <string name="action_open_security_settings">Device Security Settings</string>
+    <string name="action_open_biometric_enroll">Enroll Biometrics</string>
+
+    <string name="cd_vault_logo">VaultPass security shield icon</string>
+    <string name="cd_hero_banner">Encrypted vault geometric background</string>
+    <string name="cd_empty_vault">Illustration of an open secure obsidian vault drawer</string>
+    <string name="cd_lock_vault">Lock vault now</string>
+    <string name="cd_search_vault">Search passes and files</string>
+    <string name="cd_clear_search">Clear search</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_delete">Delete item</string>
+    <string name="cd_copy">Copy to clipboard</string>
+    <string name="cd_toggle_visibility">Toggle sensitive value visibility</string>
+    <string name="cd_barcode">Scannable pass barcode</string>
+    <string name="cd_pin">Pin pass to top</string>
+    <string name="cd_open_file">Decrypt and open file</string>
+    <string name="cd_export_file">Export decrypted copy</string>
+    <string name="cd_import_files">Import any file type</string>
+    <string name="cd_share_file">Share item</string>
+</resources>
