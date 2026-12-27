@@ -24,11 +24,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.SwapHoriz
@@ -59,13 +61,16 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ai.VaultAiViewModel
 import com.example.data.DecryptedPass
 import com.example.data.MigrationCandidate
+import com.example.data.PassCategory
 import com.example.data.ScanSourceType
 import com.example.data.UniversalFileImporter
 import com.example.data.VaultFileItem
 import com.example.security.AuthAvailability
 import com.example.security.BiometricAuthHelper
+import com.example.security.configureAppCheck
 import com.example.ui.VaultViewModel
 import com.example.ui.components.BackupPasswordDialog
 import com.example.ui.components.VaultLockOverlay
@@ -76,6 +81,7 @@ import com.example.ui.screens.PassDetailScreen
 import com.example.ui.screens.PassEditorScreen
 import com.example.ui.screens.SecurityScreen
 import com.example.ui.screens.TransferScreen
+import com.example.ui.screens.VaultAiScreen
 import com.example.ui.screens.VaultScreen
 import com.example.ui.theme.VaultPassTheme
 import kotlinx.coroutines.launch
@@ -88,15 +94,19 @@ private enum class VaultTab(
 ) {
     VAULT("vault", R.string.nav_vault, Icons.Filled.AccountBalanceWallet, Icons.Outlined.AccountBalanceWallet),
     FILES("files", R.string.nav_files, Icons.Filled.FolderOpen, Icons.Outlined.FolderOpen),
+    AI("ai", R.string.nav_ai, Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome),
     TRANSFER("transfer", R.string.nav_transfer, Icons.Filled.SwapHoriz, Icons.Outlined.SwapHoriz),
     SECURITY("security", R.string.nav_security, Icons.Filled.Shield, Icons.Outlined.Shield)
 }
 
 class MainActivity : FragmentActivity() {
     private val viewModel: VaultViewModel by viewModels()
+    private val aiViewModel: VaultAiViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Must configure Firebase App Check before any Firebase or ViewModel access.
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         handleIncomingIntent(intent)
 
@@ -117,7 +127,8 @@ class MainActivity : FragmentActivity() {
             VaultPassTheme(darkTheme = uiState.settings.darkThemeEnabled) {
                 VaultPassAppRoot(
                     activity = this,
-                    viewModel = viewModel
+                    viewModel = viewModel,
+                    aiViewModel = aiViewModel
                 )
             }
         }
@@ -180,9 +191,13 @@ class MainActivity : FragmentActivity() {
 @Composable
 private fun VaultPassAppRoot(
     activity: FragmentActivity,
-    viewModel: VaultViewModel
+    viewModel: VaultViewModel,
+    aiViewModel: VaultAiViewModel
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val aiMessages by aiViewModel.messages.collectAsStateWithLifecycle()
+    val aiChatState by aiViewModel.chatUiState.collectAsStateWithLifecycle()
+    val aiExtractState by aiViewModel.extractUiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -210,6 +225,15 @@ private fun VaultPassAppRoot(
     ) { uris ->
         if (uris.isNotEmpty()) {
             viewModel.importFiles(uris)
+        }
+    }
+
+    // Zero-permission Photo Picker for AI screenshot extraction
+    val aiScreenshotPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            aiViewModel.extractPassFromImage(context, uri)
         }
     }
 
@@ -587,6 +611,43 @@ private fun VaultPassAppRoot(
                                     onImportAnyFile = { importAnyFilesLauncher.launch(arrayOf("*/*")) },
                                     onOpenFile = { file -> viewModel.openFileDetail(file) }
                                 )
+                                VaultTab.AI -> {
+                                    // Strictly anonymized aggregate summary (no card numbers, names, or IDs).
+                                    val anonymizedSummary = remember(uiState.passes, uiState.files) {
+                                        val byCategory = PassCategory.entries.mapNotNull { cat ->
+                                            val count = uiState.passes.count { it.category == cat }
+                                            if (count == 0) null else {
+                                                val totals = uiState.categoryTotals(cat)
+                                                    .joinToString(", ") { it.formatted() }
+                                                if (totals.isNotEmpty()) "${cat.label}: $count ($totals)"
+                                                else "${cat.label}: $count"
+                                            }
+                                        }.joinToString("; ")
+                                        val allTotals = uiState.allPassTotalsByUnit
+                                            .joinToString(", ") { it.formatted() }
+                                            .ifBlank { "none recorded" }
+                                        "Total passes: ${uiState.passes.size}; Encrypted files: ${uiState.files.size}; Combined totals: $allTotals; Breakdown: ${byCategory.ifBlank { "empty" }}"
+                                    }
+                                    VaultAiScreen(
+                                        messages = aiMessages,
+                                        chatUiState = aiChatState,
+                                        extractUiState = aiExtractState,
+                                        vaultSummaryText = anonymizedSummary,
+                                        onPickScreenshot = {
+                                            aiScreenshotPickerLauncher.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                            )
+                                        },
+                                        onExtractText = aiViewModel::extractPassFromText,
+                                        onResetExtraction = aiViewModel::resetExtraction,
+                                        onSaveExtractedPass = { pass ->
+                                            viewModel.savePass(pass)
+                                            activeTab = VaultTab.VAULT
+                                        },
+                                        onSendChat = aiViewModel::sendChatMessage,
+                                        onClearChat = aiViewModel::clearChat
+                                    )
+                                }
                                 VaultTab.TRANSFER -> TransferScreen(
                                     uiState = uiState,
                                     onToggleStep = viewModel::toggleChecklistStep,

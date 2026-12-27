@@ -2,6 +2,7 @@
     <string name="app_name">VaultPass</string>
     <string name="nav_vault">Vault</string>
     <string name="nav_files">Files</string>
+    <string name="nav_ai">AI</string>
     <string name="nav_transfer">Transfer</string>
     <string name="nav_security">Security</string>
 
@@ -40,4 +41,13 @@
     <string name="cd_export_file">Export decrypted copy</string>
     <string name="cd_import_files">Import any file type</string>
     <string name="cd_share_file">Share item</string>
+
+    <string name="ai_screen_title">VaultPass AI</string>
+    <string name="ai_screen_subtitle">Gemini · Encrypted opt-in assistant</string>
+    <string name="ai_privacy_notice">Only the screenshot or text you choose to submit is sent to Gemini via Firebase AI Logic. Avoid full card numbers, CVVs, SSNs, or passwords.</string>
+    <string name="ai_pick_screenshot">Pick Pass Screenshot</string>
+    <string name="ai_extract_pass">Extract Pass Info</string>
+    <string name="cd_ai_badge">Gemini AI assistant</string>
+    <string name="cd_ai_clear_chat">Clear conversation</string>
+    <string name="cd_ai_send">Send message</string>
 </resources>
