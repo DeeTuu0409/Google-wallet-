@@ -63,6 +63,7 @@ fun TransferScreen(
     uiState: VaultUiState,
     onToggleStep: (String) -> Unit,
     onOpenMigrationWizard: () -> Unit,
+    onOpenWalletWebImport: () -> Unit = {},
     onOpenGoogleWallet: () -> Unit,
     onOpenSecuritySettings: () -> Unit,
     onImportAnyFile: () -> Unit,
@@ -194,6 +195,19 @@ fun TransferScreen(
                         Icon(Icons.Outlined.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Auto-Scan Screenshots, Emails & Folders")
+                    }
+                    OutlinedButton(
+                        onClick = onOpenWalletWebImport,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("open_wallet_web_import_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Outlined.Launch, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Auto-Import from wallet.google.com")
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),

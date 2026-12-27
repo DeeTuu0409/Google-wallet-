@@ -108,6 +108,7 @@ object VaultCrypto {
     }
 
     fun encryptWithPassword(plaintext: ByteArray, password: CharArray): ByteArray {
+        require(password.isNotEmpty()) { "Backup passphrase cannot be empty." }
         val salt = ByteArray(BACKUP_SALT_LENGTH_BYTES).also { secureRandom.nextBytes(it) }
         val iv = ByteArray(GCM_IV_LENGTH_BYTES).also { secureRandom.nextBytes(it) }
         val secretKey = derivePasswordKey(password, salt)
@@ -147,6 +148,10 @@ object VaultCrypto {
         val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
         val bytes = factory.generateSecret(spec).encoded
         spec.clearPassword()
-        return SecretKeySpec(bytes, "AES")
+        return try {
+            SecretKeySpec(bytes, "AES")
+        } finally {
+            bytes.fill(0)
+        }
     }
 }

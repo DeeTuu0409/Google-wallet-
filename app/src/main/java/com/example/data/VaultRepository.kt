@@ -182,9 +182,24 @@ class VaultRepository(
         sourceUri: Uri,
         password: CharArray
     ): Int = withContext(Dispatchers.IO) {
-        val rawArchive = context.contentResolver.openInputStream(sourceUri)
-            ?.use { it.readBytes() }
+        val maxArchiveBytes = 100L * 1024L * 1024L
+        val stream = context.contentResolver.openInputStream(sourceUri)
             ?: throw IllegalStateException("Could not read backup file.")
+        val rawArchive = stream.use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0L
+            while (true) {
+                val n = input.read(buf)
+                if (n == -1) break
+                total += n
+                if (total > maxArchiveBytes) {
+                    throw IllegalArgumentException("Backup archive exceeds 100 MB limit.")
+                }
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
+        }
         val decryptedJson = try {
             String(VaultCrypto.decryptWithPassword(rawArchive, password), Charsets.UTF_8)
         } finally {
@@ -193,12 +208,15 @@ class VaultRepository(
         val root = JSONObject(decryptedJson)
         var restored = 0
 
+        val baseDir = UniversalFileImporter.encryptedDir(context).canonicalFile
         val filesArr = root.optJSONArray("files") ?: JSONArray()
         for (i in 0 until filesArr.length()) {
             val fObj = filesArr.optJSONObject(i) ?: continue
-            val bytes = Base64.decode(fObj.optString("dataBase64", ""), Base64.NO_WRAP)
+            val b64 = fObj.optString("dataBase64", "")
+            val bytes = runCatching { Base64.decode(b64, Base64.NO_WRAP) }.getOrNull() ?: continue
             val storageName = "${UUID.randomUUID()}.enc"
-            val target = File(UniversalFileImporter.encryptedDir(context), storageName)
+            val target = File(baseDir, storageName).canonicalFile
+            if (!target.path.startsWith(baseDir.path + File.separator)) continue
             target.writeBytes(VaultCrypto.encryptBytes(bytes))
             fileDao.upsert(
                 VaultFileEntity(

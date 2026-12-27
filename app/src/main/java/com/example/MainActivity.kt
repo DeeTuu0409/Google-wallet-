@@ -63,6 +63,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.VaultAiViewModel
 import com.example.data.DecryptedPass
+import com.example.data.GoogleWalletWebImporter
 import com.example.data.MigrationCandidate
 import com.example.data.PassCategory
 import com.example.data.ScanSourceType
@@ -83,6 +84,7 @@ import com.example.ui.screens.SecurityScreen
 import com.example.ui.screens.TransferScreen
 import com.example.ui.screens.VaultAiScreen
 import com.example.ui.screens.VaultScreen
+import com.example.ui.screens.WalletWebImportScreen
 import com.example.ui.theme.VaultPassTheme
 import kotlinx.coroutines.launch
 
@@ -167,7 +169,14 @@ class MainActivity : FragmentActivity() {
                     @Suppress("DEPRECATION")
                     intent.getParcelableExtra(Intent.EXTRA_STREAM)
                 }
-                if (uri != null) uris.add(uri)
+                if (uri != null) {
+                    uris.add(uri)
+                } else {
+                    val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+                    if (sharedText.isNotBlank() && GoogleWalletWebImporter.containsWalletSignal(sharedText)) {
+                        viewModel.handleIncomingSharedText(sharedText)
+                    }
+                }
             }
             Intent.ACTION_SEND_MULTIPLE -> {
                 val list = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -206,7 +215,15 @@ private fun VaultPassAppRoot(
     var editingPass by remember { mutableStateOf<DecryptedPass?>(null) }
     var showEditor by remember { mutableStateOf(false) }
     var showMigrationWizard by remember { mutableStateOf(false) }
+    var showWalletWebImport by remember { mutableStateOf(false) }
     val migrationState by viewModel.migrationState.collectAsStateWithLifecycle()
+    val walletWebState by viewModel.walletWebState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(walletWebState.candidates.size) {
+        if (walletWebState.candidates.isNotEmpty() && !showWalletWebImport) {
+            showWalletWebImport = true
+        }
+    }
 
     var pendingExportBackupPassword by remember { mutableStateOf<String?>(null) }
     var showExportBackupDialog by remember { mutableStateOf(false) }
@@ -234,6 +251,16 @@ private fun VaultPassAppRoot(
     ) { uri ->
         if (uri != null) {
             aiViewModel.extractPassFromImage(context, uri)
+        }
+    }
+
+    // Zero-permission multi-file picker for Auto AI File Import (*/*)
+    val aiAutoFileImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            activeTab = VaultTab.AI
+            aiViewModel.extractPassesFromFiles(context, uris)
         }
     }
 
@@ -317,6 +344,14 @@ private fun VaultPassAppRoot(
         }
     }
 
+    fun openExternalUrl(url: String, fallbackMessage: String) {
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        }.onFailure {
+            viewModel.emitMessage(fallbackMessage)
+        }
+    }
+
     fun openSecuritySettings() {
         val intent = Intent(Settings.ACTION_SECURITY_SETTINGS)
         runCatching { context.startActivity(intent) }
@@ -373,7 +408,7 @@ private fun VaultPassAppRoot(
             snackbarHost = { SnackbarHost(snackbarHostState) },
             floatingActionButton = {
                 AnimatedVisibility(
-                    visible = activeTab == VaultTab.VAULT && !showEditor && !showMigrationWizard && selectedPass == null && selectedFile == null,
+                    visible = activeTab == VaultTab.VAULT && !showEditor && !showMigrationWizard && !showWalletWebImport && selectedPass == null && selectedFile == null,
                     enter = fadeIn(),
                     exit = fadeOut()
                 ) {
@@ -391,7 +426,7 @@ private fun VaultPassAppRoot(
                 }
             },
             bottomBar = {
-                if (!useNavRail && !showEditor && !showMigrationWizard && selectedPass == null && selectedFile == null) {
+                if (!useNavRail && !showEditor && !showMigrationWizard && !showWalletWebImport && selectedPass == null && selectedFile == null) {
                     NavigationBar(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                     ) {
@@ -419,7 +454,7 @@ private fun VaultPassAppRoot(
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                if (useNavRail && !showEditor && !showMigrationWizard && selectedPass == null && selectedFile == null) {
+                if (useNavRail && !showEditor && !showMigrationWizard && !showWalletWebImport && selectedPass == null && selectedFile == null) {
                     NavigationRail(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                     ) {
@@ -443,6 +478,34 @@ private fun VaultPassAppRoot(
 
                 Box(modifier = Modifier.weight(1f).fillMaxSize()) {
                     when {
+                        showWalletWebImport -> {
+                            WalletWebImportScreen(
+                                uiState = walletWebState,
+                                onBack = { showWalletWebImport = false },
+                                onOpenWalletWeb = {
+                                    openExternalUrl(
+                                        GoogleWalletWebImporter.WALLET_WEB_PASSES_URL,
+                                        "Could not open wallet.google.com"
+                                    )
+                                },
+                                onOpenGoogleTakeout = {
+                                    openExternalUrl(
+                                        GoogleWalletWebImporter.GOOGLE_TAKEOUT_WALLET_URL,
+                                        "Could not open Google Takeout"
+                                    )
+                                },
+                                onImportTakeoutFiles = { importAnyFilesLauncher.launch(arrayOf("*/*")) },
+                                onCheckClipboard = viewModel::checkClipboardForWalletPasses,
+                                onParseInput = viewModel::parseWalletWebInput,
+                                onConfirmImportAll = {
+                                    viewModel.confirmImportWalletWebPasses()
+                                    showWalletWebImport = false
+                                    activeTab = VaultTab.VAULT
+                                },
+                                onRemoveCandidate = viewModel::removeWalletWebCandidate,
+                                onClearResults = viewModel::clearWalletWebResults
+                            )
+                        }
                         showMigrationWizard -> {
                             MigrationWizardScreen(
                                 scannerState = migrationState,
@@ -609,6 +672,7 @@ private fun VaultPassAppRoot(
                                     onSearchChange = viewModel::updateFileSearch,
                                     onSelectCategory = viewModel::selectFileCategory,
                                     onImportAnyFile = { importAnyFilesLauncher.launch(arrayOf("*/*")) },
+                                    onAutoAiImport = { aiAutoFileImportLauncher.launch(arrayOf("*/*")) },
                                     onOpenFile = { file -> viewModel.openFileDetail(file) }
                                 )
                                 VaultTab.AI -> {
@@ -638,41 +702,84 @@ private fun VaultPassAppRoot(
                                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                             )
                                         },
+                                        onAutoAiFileImport = { aiAutoFileImportLauncher.launch(arrayOf("*/*")) },
                                         onExtractText = aiViewModel::extractPassFromText,
                                         onResetExtraction = aiViewModel::resetExtraction,
                                         onSaveExtractedPass = { pass ->
                                             viewModel.savePass(pass)
                                             activeTab = VaultTab.VAULT
                                         },
+                                        onSaveBatchPasses = { passes ->
+                                            passes.forEach { viewModel.savePass(it) }
+                                            activeTab = VaultTab.VAULT
+                                        },
+                                        onRemoveBatchPass = aiViewModel::removeBatchExtractedPass,
                                         onSendChat = aiViewModel::sendChatMessage,
-                                        onClearChat = aiViewModel::clearChat
+                                        onClearChat = aiViewModel::clearChat,
+                                        onCopyText = { text -> viewModel.copySensitive("AI advice", text) }
                                     )
                                 }
                                 VaultTab.TRANSFER -> TransferScreen(
                                     uiState = uiState,
                                     onToggleStep = viewModel::toggleChecklistStep,
                                     onOpenMigrationWizard = { showMigrationWizard = true },
+                                    onOpenWalletWebImport = { showWalletWebImport = true },
                                     onOpenGoogleWallet = ::openGoogleWallet,
                                     onOpenSecuritySettings = ::openSecuritySettings,
                                     onImportAnyFile = { importAnyFilesLauncher.launch(arrayOf("*/*")) },
                                     onExportBackup = { showExportBackupDialog = true },
                                     onRestoreBackup = { pickBackupLauncher.launch(arrayOf("*/*")) }
                                 )
-                                VaultTab.SECURITY -> SecurityScreen(
-                                    uiState = uiState,
-                                    onToggleBiometric = viewModel::setBiometricLock,
-                                    onToggleBiometricSensitive = viewModel::setBiometricForSensitive,
-                                    onToggleBiometricFileAccess = viewModel::setBiometricForFileAccess,
-                                    onToggleBlockScreenshots = viewModel::setBlockScreenshots,
-                                    onToggleDarkTheme = viewModel::setDarkTheme,
-                                    onAutoLockChange = viewModel::setAutoLockSeconds,
-                                    onClipboardClearChange = viewModel::setClearClipboardSeconds,
-                                    onEnrollBiometrics = ::openBiometricEnroll,
-                                    onLockNow = viewModel::lockNow,
-                                    onExportBackup = { showExportBackupDialog = true },
-                                    onRestoreBackup = { pickBackupLauncher.launch(arrayOf("*/*")) },
-                                    onWipeAllData = viewModel::wipeAllData
-                                )
+                                VaultTab.SECURITY -> {
+                                    fun requireAuthForDowngrade(enabled: Boolean, reason: String, action: () -> Unit) {
+                                        if (!enabled && uiState.authAvailability == AuthAvailability.AVAILABLE && uiState.settings.biometricLockEnabled) {
+                                            BiometricAuthHelper.authenticate(
+                                                activity = activity,
+                                                title = "Confirm Security Change",
+                                                subtitle = reason,
+                                                onSuccess = action,
+                                                onError = { viewModel.emitMessage(it) }
+                                            )
+                                        } else {
+                                            action()
+                                        }
+                                    }
+                                    SecurityScreen(
+                                        uiState = uiState,
+                                        onToggleBiometric = { en ->
+                                            requireAuthForDowngrade(en, "Authenticate to turn off VaultPass lock") {
+                                                viewModel.setBiometricLock(en)
+                                            }
+                                        },
+                                        onToggleBiometricSensitive = { en ->
+                                            requireAuthForDowngrade(en, "Authenticate to lower protection for payment cards & IDs") {
+                                                viewModel.setBiometricForSensitive(en)
+                                            }
+                                        },
+                                        onToggleBiometricFileAccess = { en ->
+                                            requireAuthForDowngrade(en, "Authenticate to lower protection for encrypted files") {
+                                                viewModel.setBiometricForFileAccess(en)
+                                            }
+                                        },
+                                        onToggleBlockScreenshots = { en ->
+                                            requireAuthForDowngrade(en, "Authenticate to allow screenshots") {
+                                                viewModel.setBlockScreenshots(en)
+                                            }
+                                        },
+                                        onToggleDarkTheme = viewModel::setDarkTheme,
+                                        onAutoLockChange = viewModel::setAutoLockSeconds,
+                                        onClipboardClearChange = viewModel::setClearClipboardSeconds,
+                                        onEnrollBiometrics = ::openBiometricEnroll,
+                                        onLockNow = viewModel::lockNow,
+                                        onExportBackup = { showExportBackupDialog = true },
+                                        onRestoreBackup = { pickBackupLauncher.launch(arrayOf("*/*")) },
+                                        onWipeAllData = {
+                                            requireAuthForDowngrade(false, "Authenticate to permanently erase all vault data") {
+                                                viewModel.wipeAllData()
+                                            }
+                                        }
+                                    )
+                                }
                             }
                         }
                     }

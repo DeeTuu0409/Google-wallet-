@@ -4,13 +4,16 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.BarcodeKind
 import com.example.data.DecryptedPass
+import com.example.data.GoogleWalletWebImporter
 import com.example.data.PassCategory
 import com.example.data.PassSource
+import com.example.data.UniversalFileImporter
 import com.example.data.ValueUnit
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
@@ -69,7 +72,9 @@ data class AiChatMessage(
 sealed interface AiExtractUiState {
     data object Idle : AiExtractUiState
     data object Loading : AiExtractUiState
+    data class BatchLoading(val currentIndex: Int, val totalFiles: Int, val fileName: String) : AiExtractUiState
     data class Success(val pass: DecryptedPass, val summary: String) : AiExtractUiState
+    data class BatchSuccess(val passes: List<DecryptedPass>, val summary: String) : AiExtractUiState
     data class Error(val message: String) : AiExtractUiState
 }
 
@@ -116,6 +121,16 @@ class VaultAiViewModel : ViewModel() {
         optionalProperties = listOf("valueAmount", "expiry", "primaryValue", "notes")
     )
 
+    private val batchExtractionSchema = Schema.obj(
+        properties = mapOf(
+            "passes" to Schema.array(
+                items = passExtractionSchema,
+                description = "All passes, tickets, gift cards, or loyalty balances found in the file"
+            ),
+            "summary" to Schema.string(description = "Brief one-sentence overview of what was extracted")
+        )
+    )
+
     private fun createChatModel(modelName: String, level: ThinkingLevel): GenerativeModel =
         Firebase.ai.generativeModel(
             modelName = modelName,
@@ -140,11 +155,27 @@ class VaultAiViewModel : ViewModel() {
             }
         )
 
+    private fun createBatchExtractorModel(modelName: String, level: ThinkingLevel): GenerativeModel =
+        Firebase.ai.generativeModel(
+            modelName = modelName,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = batchExtractionSchema
+                maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
+            }
+        )
+
     private val primaryChatModel by lazy { createChatModel(PRIMARY_MODEL, ThinkingLevel.LOW) }
     private val fallbackChatModel by lazy { createChatModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL) }
 
     private val primaryExtractorModel by lazy { createExtractorModel(PRIMARY_MODEL, ThinkingLevel.LOW) }
     private val fallbackExtractorModel by lazy { createExtractorModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL) }
+
+    private val primaryBatchModel by lazy { createBatchExtractorModel(PRIMARY_MODEL, ThinkingLevel.LOW) }
+    private val fallbackBatchModel by lazy { createBatchExtractorModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL) }
 
     private val chatHistory = mutableListOf<Content>()
 
@@ -302,55 +333,311 @@ class VaultAiViewModel : ViewModel() {
         }
     }
 
+    /**
+     * Auto AI File Import: accepts any user-picked file(s) — PDFs, screenshots, emails, HTML,
+     * JSON, CSV, TXT, PKPASS, or Takeout ZIPs — using fast local structured parsing first and
+     * Gemini multimodal/text AI extraction for unstructured files.
+     */
+    fun extractPassesFromFiles(context: Context, uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            val allPasses = mutableListOf<DecryptedPass>()
+            var aiAnalyzedCount = 0
+            var localParsedCount = 0
+            var lastError: String? = null
+
+            for ((index, uri) in uris.withIndex()) {
+                val fileName = queryFileName(appContext, uri)
+                _extractUiState.value = AiExtractUiState.BatchLoading(
+                    currentIndex = index + 1,
+                    totalFiles = uris.size,
+                    fileName = fileName
+                )
+                try {
+                    // 1. Fast offline structured parser first (PKPASS, Takeout ZIP, Wallet JSON, CSV, ICS, VCF)
+                    val ext = fileName.substringAfterLast('.', "").lowercase()
+                    val mime = appContext.contentResolver.getType(uri).orEmpty().lowercase()
+                    if (ext in setOf("pkpass", "pkpasses", "zip", "ics", "vcf")) {
+                        val offlinePasses = withContext(Dispatchers.IO) {
+                            UniversalFileImporter.parseUriForPreview(appContext, uri)
+                        }
+                        if (offlinePasses.isNotEmpty()) {
+                            localParsedCount += offlinePasses.size
+                            allPasses.addAll(offlinePasses)
+                            continue
+                        }
+                    }
+
+                    // 2. For images, PDFs, emails, HTML, JSON, CSV, TXT, or unstructured docs -> Gemini AI
+                    val isImage = mime.startsWith("image/") || ext in setOf("png", "jpg", "jpeg", "webp", "bmp")
+                    val isPdf = mime == "application/pdf" || ext == "pdf"
+                    val promptContent = withContext(Dispatchers.IO) {
+                        when {
+                            isImage -> {
+                                val bmp = decodeScaledBitmap(appContext, uri)
+                                    ?: throw IllegalStateException("Could not decode image $fileName.")
+                                bmp to content {
+                                    image(bmp)
+                                    text(
+                                        "Extract ALL digital wallet passes, tickets, loyalty cards, gift cards, or reward balances from '$fileName'. " +
+                                            "Do NOT output full payment card PANs, CVVs, or SSNs in primaryValue."
+                                    )
+                                }
+                            }
+                            isPdf -> {
+                                val pdfBytes = readBytesBounded(appContext, uri, 10 * 1024 * 1024)
+                                    ?: throw IllegalStateException("Could not read PDF $fileName.")
+                                null to content {
+                                    inlineData(pdfBytes, "application/pdf")
+                                    text(
+                                        "Extract ALL digital wallet passes, boarding passes, tickets, gift cards, or loyalty balances from PDF '$fileName'. " +
+                                            "Do NOT output full payment card PANs, CVVs, or SSNs in primaryValue."
+                                    )
+                                }
+                            }
+                            else -> {
+                                val rawBytes = readBytesBounded(appContext, uri, 2 * 1024 * 1024)
+                                    ?: throw IllegalStateException("Could not read $fileName.")
+                                // Try Google Wallet Web JWT/JSON offline fast path first if it contains structured Wallet data
+                                val text = String(rawBytes, Charsets.UTF_8)
+                                val webParsed = if (ext in setOf("json", "html", "htm", "txt", "eml")) {
+                                    GoogleWalletWebImporter.parseSharedTextOrLink(text, fileName).passes
+                                } else emptyList()
+                                if (webParsed.isNotEmpty()) {
+                                    localParsedCount += webParsed.size
+                                    allPasses.addAll(webParsed)
+                                    null to null
+                                } else {
+                                    val snippet = text
+                                        .replace(Regex("<style[^>]*>[\\s\\S]*?</style>", RegexOption.IGNORE_CASE), " ")
+                                        .replace(Regex("<script[^>]*>[\\s\\S]*?</script>", RegexOption.IGNORE_CASE), " ")
+                                        .replace(Regex("\\s+"), " ")
+                                        .take(60_000)
+                                    if (snippet.isBlank()) throw IllegalStateException("$fileName appears empty.")
+                                    null to content {
+                                        text(
+                                            "Extract ALL digital wallet passes, tickets, loyalty programs, confirmation codes, and monetary/points balances from file '$fileName'. " +
+                                                "Do not invent missing fields. Leave primaryValue empty for full payment card numbers.\n\n$snippet"
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val bitmapToRecycle = promptContent.first
+                    val aiPrompt = promptContent.second ?: continue
+                    try {
+                        val jsonString = runWithFallback(primaryBatchModel, fallbackBatchModel) { model ->
+                            val buffer = StringBuilder()
+                            model.generateContentStream(aiPrompt).collect { chunk ->
+                                buffer.append(chunk.text.orEmpty())
+                            }
+                            buffer.toString()
+                        }
+                        val (parsedPasses, _) = parseBatchExtractedJson(jsonString)
+                        if (parsedPasses.isNotEmpty()) {
+                            aiAnalyzedCount += parsedPasses.size
+                            allPasses.addAll(parsedPasses)
+                        }
+                    } finally {
+                        bitmapToRecycle?.recycle()
+                    }
+                } catch (e: TimeoutCancellationException) {
+                    Log.e(TAG, "Auto AI import timed out for $fileName", e)
+                    lastError = "Timed out analyzing $fileName."
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "Auto AI import failed for $fileName", e)
+                    lastError = e.localizedMessage ?: "Failed to analyze $fileName."
+                }
+            }
+
+            val deduped = allPasses.distinctBy {
+                "${it.title.lowercase()}|${it.primaryValue.lowercase()}|${it.category.name}"
+            }
+            if (deduped.isNotEmpty()) {
+                val breakdown = buildList {
+                    if (aiAnalyzedCount > 0) add("$aiAnalyzedCount via Gemini AI")
+                    if (localParsedCount > 0) add("$localParsedCount via fast offline parser")
+                }.joinToString(" · ")
+                val suffix = if (breakdown.isNotEmpty()) " ($breakdown)" else ""
+                _extractUiState.value = AiExtractUiState.BatchSuccess(
+                    passes = deduped,
+                    summary = "Found ${deduped.size} pass${if (deduped.size == 1) "" else "es"} from ${uris.size} file${if (uris.size == 1) "" else "s"}$suffix."
+                )
+            } else {
+                _extractUiState.value = AiExtractUiState.Error(
+                    lastError ?: "No passes, tickets, or loyalty balances were detected in the selected file(s)."
+                )
+            }
+        }
+    }
+
+    fun removeBatchExtractedPass(passId: String) {
+        val current = _extractUiState.value
+        if (current is AiExtractUiState.BatchSuccess) {
+            val remaining = current.passes.filterNot { it.id == passId }
+            _extractUiState.value = if (remaining.isEmpty()) {
+                AiExtractUiState.Idle
+            } else {
+                current.copy(passes = remaining)
+            }
+        }
+    }
+
+    private fun queryFileName(context: Context, uri: Uri): String {
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        val name = c.getString(idx)
+                        if (!name.isNullOrBlank()) return name
+                    }
+                }
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "file" } ?: "file"
+    }
+
+    private fun readBytesBounded(context: Context, uri: Uri, maxBytes: Int): ByteArray? {
+        return context.contentResolver.openInputStream(uri)?.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val n = input.read(buf)
+                if (n == -1) break
+                total += n
+                if (total > maxBytes) {
+                    throw IllegalArgumentException("File exceeds ${maxBytes / (1024 * 1024)} MB AI analysis limit.")
+                }
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
+        }
+    }
+
     private fun handleExtractedJson(rawJson: String) {
         if (rawJson.isBlank()) {
             _extractUiState.value = AiExtractUiState.Error("Gemini returned empty pass data.")
             return
         }
-        val obj = JSONObject(rawJson)
-        val title = obj.optString("title", "").ifBlank { "Extracted Pass" }
-        val issuer = obj.optString("issuer", "")
-        val category = runCatching {
-            PassCategory.valueOf(obj.optString("category", PassCategory.OTHER.name))
-        }.getOrDefault(PassCategory.OTHER)
-        val barcodeKind = runCatching {
-            BarcodeKind.valueOf(obj.optString("barcodeKind", BarcodeKind.NONE.name))
-        }.getOrDefault(BarcodeKind.NONE)
-        val primaryValue = obj.optString("primaryValue", "")
-        val expiry = obj.optString("expiry", "")
-        val amount = if (obj.has("valueAmount") && !obj.isNull("valueAmount")) {
-            obj.optDouble("valueAmount").takeIf { !it.isNaN() }
-        } else null
-        val unit = runCatching {
-            ValueUnit.valueOf(obj.optString("valueUnit", ValueUnit.NONE.name))
-        }.getOrDefault(if (amount != null) ValueUnit.USD else ValueUnit.NONE)
-        val notes = obj.optString("notes", "")
-        val summary = obj.optString("summary", "Ready to save to your encrypted vault.")
-        val now = System.currentTimeMillis()
+        val parsed = runCatching { parseExtractedPassJson(rawJson) }
+        parsed.onSuccess { (pass, summary) ->
+            _extractUiState.value = AiExtractUiState.Success(pass = pass, summary = summary)
+        }.onFailure { err ->
+            Log.e(TAG, "Failed to parse Gemini JSON output", err)
+            _extractUiState.value = AiExtractUiState.Error(
+                "Gemini returned unexpected formatting. Please retry or shorten the pasted text."
+            )
+        }
+    }
 
-        val pass = DecryptedPass(
-            id = UUID.randomUUID().toString(),
-            title = title,
-            issuer = issuer,
-            category = category,
-            barcodeKind = if (primaryValue.isNotBlank() && barcodeKind == BarcodeKind.NONE) {
-                BarcodeKind.QR_CODE
-            } else barcodeKind,
-            holderName = "",
-            primaryValue = primaryValue,
-            secondaryValue = "",
-            expiry = expiry,
-            notes = notes,
-            source = PassSource.JSON,
-            isPinned = false,
-            isFromGoogleWallet = true,
-            attachedFileId = null,
-            createdAt = now,
-            updatedAt = now,
-            valueAmount = amount,
-            valueUnit = if (amount != null && unit == ValueUnit.NONE) ValueUnit.USD else unit
-        )
-        _extractUiState.value = AiExtractUiState.Success(pass = pass, summary = summary)
+    internal companion object {
+        fun redactPaymentCardPan(candidate: String): String {
+            val digits = candidate.filter { it.isDigit() }
+            if (digits.length in 13..19 && passesLuhnCheck(digits)) {
+                return "•••• ${digits.takeLast(4)}"
+            }
+            return candidate
+        }
+
+        fun passesLuhnCheck(digits: String): Boolean {
+            if (digits.any { !it.isDigit() } || digits.length < 13) return false
+            var sum = 0
+            var doubleDigit = false
+            for (i in digits.length - 1 downTo 0) {
+                var d = digits[i] - '0'
+                if (doubleDigit) {
+                    d *= 2
+                    if (d > 9) d -= 9
+                }
+                sum += d
+                doubleDigit = !doubleDigit
+            }
+            return sum % 10 == 0
+        }
+
+        fun parseExtractedPassJson(rawJson: String): Pair<DecryptedPass, String> {
+            val obj = JSONObject(rawJson)
+            val title = obj.optString("title", "").ifBlank { "Extracted Pass" }
+            val issuer = obj.optString("issuer", "")
+            val category = runCatching {
+                PassCategory.valueOf(obj.optString("category", PassCategory.OTHER.name))
+            }.getOrDefault(PassCategory.OTHER)
+            val barcodeKind = runCatching {
+                BarcodeKind.valueOf(obj.optString("barcodeKind", BarcodeKind.NONE.name))
+            }.getOrDefault(BarcodeKind.NONE)
+            val rawPrimary = obj.optString("primaryValue", "").trim()
+            val safePrimary = redactPaymentCardPan(rawPrimary)
+            val wasRedacted = safePrimary != rawPrimary
+            val expiry = obj.optString("expiry", "").trim()
+            val amount = if (obj.has("valueAmount") && !obj.isNull("valueAmount")) {
+                obj.optDouble("valueAmount").takeIf { it.isFinite() }
+            } else null
+            val unit = runCatching {
+                ValueUnit.valueOf(obj.optString("valueUnit", ValueUnit.NONE.name))
+            }.getOrDefault(if (amount != null) ValueUnit.USD else ValueUnit.NONE)
+            val baseNotes = obj.optString("notes", "").trim()
+            val notes = if (wasRedacted) {
+                listOf(baseNotes, "Card number masked for safety.")
+                    .filter { it.isNotBlank() }.joinToString("\n")
+            } else baseNotes
+            val summary = obj.optString("summary", "Ready to save to your encrypted vault.")
+            val now = System.currentTimeMillis()
+
+            val pass = DecryptedPass(
+                id = UUID.randomUUID().toString(),
+                title = title,
+                issuer = issuer,
+                category = category,
+                barcodeKind = if (!wasRedacted && safePrimary.isNotBlank() && barcodeKind == BarcodeKind.NONE) {
+                    BarcodeKind.QR_CODE
+                } else if (wasRedacted) {
+                    BarcodeKind.NONE
+                } else barcodeKind,
+                holderName = "",
+                primaryValue = safePrimary,
+                secondaryValue = "",
+                expiry = expiry,
+                notes = notes,
+                source = PassSource.JSON,
+                isPinned = false,
+                isFromGoogleWallet = true,
+                attachedFileId = null,
+                createdAt = now,
+                updatedAt = now,
+                valueAmount = amount,
+                valueUnit = if (amount != null && unit == ValueUnit.NONE) ValueUnit.USD else unit
+            )
+            return pass to summary
+        }
+
+        fun parseBatchExtractedJson(rawJson: String): Pair<List<DecryptedPass>, String> {
+            val obj = JSONObject(rawJson)
+            val arr = obj.optJSONArray("passes")
+            val summary = obj.optString("summary", "")
+            if (arr == null || arr.length() == 0) {
+                // Support fallback if model emitted single pass object directly
+                return if (obj.has("title") || obj.has("issuer")) {
+                    val (single, s) = parseExtractedPassJson(rawJson)
+                    listOf(single) to summary.ifBlank { s }
+                } else {
+                    emptyList<DecryptedPass>() to summary
+                }
+            }
+            val list = mutableListOf<DecryptedPass>()
+            for (i in 0 until minOf(arr.length(), 100)) {
+                val item = arr.optJSONObject(i) ?: continue
+                runCatching { parseExtractedPassJson(item.toString()).first }
+                    .onSuccess { list.add(it) }
+            }
+            return list to summary.ifBlank { "Extracted ${list.size} pass${if (list.size == 1) "" else "es"}." }
+        }
     }
 
     private fun decodeScaledBitmap(context: Context, uri: Uri): Bitmap? {

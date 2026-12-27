@@ -379,9 +379,19 @@ fun PassDetailScreen(
                             SensitiveFieldRow(
                                 label = "PIN / Secondary Info",
                                 value = if (revealCode) pass.secondaryValue else "••••••",
-                                canReveal = false,
+                                canReveal = pass.primaryValue.isBlank(),
                                 isRevealed = revealCode,
-                                onToggleReveal = {},
+                                onToggleReveal = {
+                                    if (revealCode) {
+                                        revealCode = false
+                                    } else if (requireBiometricToReveal) {
+                                        onAuthenticateReveal("Authenticate to reveal PIN / security code") {
+                                            revealCode = true
+                                        }
+                                    } else {
+                                        revealCode = true
+                                    }
+                                },
                                 onCopy = {
                                     if (!revealCode && requireBiometricToReveal) {
                                         onAuthenticateReveal("Authenticate to copy PIN / security code") {
@@ -623,13 +633,23 @@ fun PassEditorScreen(
                 items(PassCategory.entries) { cat ->
                     FilterChip(
                         selected = category == cat,
-                        onClick = { category = cat },
+                        onClick = {
+                            category = cat
+                            if (existingPass == null && valueText.isBlank()) {
+                                valueUnit = when (cat) {
+                                    PassCategory.LOYALTY -> ValueUnit.POINTS
+                                    PassCategory.BOARDING -> ValueUnit.MILES
+                                    else -> ValueUnit.USD
+                                }
+                            }
+                        },
                         label = { Text(cat.shortLabel) }
                     )
                 }
             }
 
             // Total Value / Balance Input + Unit
+            val valueParseInvalid = valueText.isNotBlank() && valueText.toDoubleOrNull()?.isFinite() != true
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -638,8 +658,25 @@ fun PassEditorScreen(
                 OutlinedTextField(
                     value = valueText,
                     onValueChange = { input ->
-                        valueText = input.filter { it.isDigit() || it == '.' || it == '-' }
+                        val cleaned = buildString {
+                            var hasDot = false
+                            input.forEachIndexed { idx, ch ->
+                                when {
+                                    ch.isDigit() -> append(ch)
+                                    ch == '.' && !hasDot -> {
+                                        hasDot = true
+                                        append(ch)
+                                    }
+                                    ch == '-' && idx == 0 && isEmpty() -> append(ch)
+                                }
+                            }
+                        }
+                        valueText = cleaned
                     },
+                    isError = valueParseInvalid,
+                    supportingText = if (valueParseInvalid) {
+                        { Text("Enter a valid number (e.g., 45.00)") }
+                    } else null,
                     label = { Text("Value / Balance") },
                     placeholder = { Text("e.g., 45.00 or 2500") },
                     singleLine = true,
@@ -776,7 +813,7 @@ fun PassEditorScreen(
                         )
                     )
                 },
-                enabled = title.isNotBlank(),
+                enabled = title.isNotBlank() && (valueText.isBlank() || valueText.toDoubleOrNull()?.isFinite() == true),
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()

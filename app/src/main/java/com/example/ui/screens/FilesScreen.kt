@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
@@ -83,6 +84,7 @@ fun FilesScreen(
     onSearchChange: (String) -> Unit,
     onSelectCategory: (FileCategory?) -> Unit,
     onImportAnyFile: () -> Unit,
+    onAutoAiImport: () -> Unit = {},
     onOpenFile: (VaultFileItem) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -207,6 +209,18 @@ fun FilesScreen(
                             Icon(Icons.Outlined.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(stringResource(R.string.action_import_any))
+                        }
+                        OutlinedButton(
+                            onClick = onAutoAiImport,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("files_auto_ai_import_button")
+                        ) {
+                            Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Auto AI Import with Gemini")
                         }
                     }
                 }

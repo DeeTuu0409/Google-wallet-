@@ -11,6 +11,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.DecryptedPass
 import com.example.data.FileCategory
+import com.example.data.GoogleWalletWebImporter
 import com.example.data.MigrationCandidate
 import com.example.data.MigrationScanSummary
 import com.example.data.PassCategory
@@ -27,9 +28,11 @@ import com.example.security.AuthAvailability
 import com.example.security.BiometricAuthHelper
 import com.example.security.VaultCrypto
 import com.example.ui.screens.MigrationScannerUiState
+import com.example.ui.screens.WalletWebUiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,6 +42,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class HardeningStep(
@@ -111,16 +115,7 @@ data class UnitTotal(
     val total: Double,
     val count: Int
 ) {
-    fun formatted(): String = if (unit.isCurrency) {
-        "${unit.symbol}${String.format("%,.2f", total)}"
-    } else {
-        val whole = if (total % 1.0 == 0.0) {
-            String.format("%,.0f", total)
-        } else {
-            String.format("%,.1f", total)
-        }
-        "$whole ${unit.symbol}"
-    }
+    fun formatted(): String = com.example.data.formatValueWithUnit(total, unit)
 }
 
 data class VaultUiState(
@@ -155,6 +150,8 @@ data class VaultUiState(
                 pass.title.lowercase().contains(q) ||
                 pass.issuer.lowercase().contains(q) ||
                 pass.category.label.lowercase().contains(q) ||
+                pass.holderName.lowercase().contains(q) ||
+                pass.expiry.lowercase().contains(q) ||
                 pass.notes.lowercase().contains(q)
             catMatch && textMatch
         }
@@ -203,16 +200,19 @@ data class VaultUiState(
     val securityScorePercent: Int
         get() {
             var score = 0
-            if (keystoreActive) score += 25
-            if (settings.blockScreenshots) score += 20
-            if (settings.biometricLockEnabled) score += 20
-            if (settings.autoLockSeconds in 0..60) score += 10
+            if (keystoreActive) score += 20
+            if (settings.blockScreenshots) score += 15
+            if (settings.biometricLockEnabled) score += 15
+            if (settings.requireBiometricForSensitive) score += 10
+            if (settings.requireBiometricForFileAccess) score += 10
+            if (settings.autoLockSeconds in 0..60) score += 5
+            if (settings.clearClipboardSeconds in 1..60) score += 5
             val checklistRatio = if (WalletChecklistCatalog.steps.isNotEmpty()) {
                 settings.completedChecklistIds.count { id ->
                     WalletChecklistCatalog.steps.any { it.id == id }
                 }.toFloat() / WalletChecklistCatalog.steps.size.toFloat()
             } else 0f
-            score += (checklistRatio * 25f).toInt()
+            score += (checklistRatio * 20f).toInt()
             return score.coerceIn(0, 100)
         }
 }
@@ -238,8 +238,12 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedFilePreview = MutableStateFlow<String?>(null)
     private val _hideTotals = MutableStateFlow(false)
     private val _pendingSharedUris = MutableStateFlow<List<Uri>>(emptyList())
+    private val _pendingSharedTexts = MutableStateFlow<List<String>>(emptyList())
     private val _migrationState = MutableStateFlow(MigrationScannerUiState())
     val migrationState: StateFlow<MigrationScannerUiState> = _migrationState.asStateFlow()
+
+    private val _walletWebState = MutableStateFlow(WalletWebUiState())
+    val walletWebState: StateFlow<WalletWebUiState> = _walletWebState.asStateFlow()
 
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarEvents = _snackbarEvents.asSharedFlow()
@@ -356,6 +360,16 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                         BiometricAuthHelper.checkAvailability(getApplication()) == AuthAvailability.AVAILABLE
                     if (!_isLocked.value) {
                         decryptCurrentEntities()
+                        val pending = _pendingSharedUris.value
+                        if (pending.isNotEmpty()) {
+                            _pendingSharedUris.value = emptyList()
+                            importFiles(pending)
+                        }
+                        val pendingText = _pendingSharedTexts.value
+                        if (pendingText.isNotEmpty()) {
+                            _pendingSharedTexts.value = emptyList()
+                            pendingText.forEach { processSharedWalletText(it) }
+                        }
                     }
                 }
             }
@@ -389,12 +403,13 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     fun onAppForegrounded() {
         val elapsedSec = (System.currentTimeMillis() - lastBackgroundTimestamp) / 1000L
         val timeout = _settings.value.autoLockSeconds
-        if (lastBackgroundTimestamp > 0L &&
+        val shouldLock = lastBackgroundTimestamp > 0L &&
             timeout > 0 &&
             elapsedSec >= timeout &&
             _settings.value.biometricLockEnabled &&
             BiometricAuthHelper.checkAvailability(getApplication()) == AuthAvailability.AVAILABLE
-        ) {
+        lastBackgroundTimestamp = 0L
+        if (shouldLock) {
             lockNow()
         }
     }
@@ -417,6 +432,11 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             if (pending.isNotEmpty()) {
                 _pendingSharedUris.value = emptyList()
                 importFiles(pending)
+            }
+            val pendingText = _pendingSharedTexts.value
+            if (pendingText.isNotEmpty()) {
+                _pendingSharedTexts.value = emptyList()
+                pendingText.forEach { processSharedWalletText(it) }
             }
         }
     }
@@ -491,11 +511,107 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     fun handleIncomingUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
-        if (_isLocked.value) {
+        if (!lockInitialized || _isLocked.value) {
             _pendingSharedUris.value = _pendingSharedUris.value + uris
-            _snackbarEvents.tryEmit("Unlock vault to encrypt ${uris.size} incoming file${if (uris.size > 1) "s" else ""}")
+            if (_isLocked.value) {
+                _snackbarEvents.tryEmit("Unlock vault to encrypt ${uris.size} incoming file${if (uris.size > 1) "s" else ""}")
+            }
         } else {
             importFiles(uris)
+        }
+    }
+
+    fun handleIncomingSharedText(text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        if (!lockInitialized || _isLocked.value) {
+            _pendingSharedTexts.value = _pendingSharedTexts.value + trimmed
+            if (_isLocked.value) {
+                _snackbarEvents.tryEmit("Unlock vault to import shared wallet.google.com link")
+            }
+        } else {
+            processSharedWalletText(trimmed)
+        }
+    }
+
+    private fun processSharedWalletText(rawText: String) {
+        val result = GoogleWalletWebImporter.parseSharedTextOrLink(rawText)
+        if (result.passes.isNotEmpty()) {
+            _walletWebState.update { state ->
+                val merged = (state.candidates + result.passes).distinctBy {
+                    "${it.title.lowercase()}|${it.primaryValue.lowercase()}|${it.category.name}"
+                }
+                WalletWebUiState(
+                    candidates = merged,
+                    statusSummary = result.sourceSummary,
+                    isError = false
+                )
+            }
+            _snackbarEvents.tryEmit(result.sourceSummary)
+        } else {
+            _walletWebState.value = WalletWebUiState(
+                candidates = _walletWebState.value.candidates,
+                statusSummary = result.sourceSummary,
+                isError = true
+            )
+            _snackbarEvents.tryEmit(result.sourceSummary)
+        }
+    }
+
+    fun parseWalletWebInput(rawText: String) {
+        processSharedWalletText(rawText)
+    }
+
+    fun checkClipboardForWalletPasses() {
+        val app = getApplication<Application>()
+        val clipboard = app.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val clipText = clipboard?.primaryClip
+            ?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)
+            ?.coerceToText(app)
+            ?.toString()
+            .orEmpty()
+            .trim()
+        if (clipText.isEmpty()) {
+            _walletWebState.update {
+                it.copy(statusSummary = "Clipboard is empty. Copy a wallet.google.com link, Save JWT, or Wallet JSON first.", isError = true)
+            }
+            return
+        }
+        if (!GoogleWalletWebImporter.containsWalletSignal(clipText)) {
+            _walletWebState.update {
+                it.copy(statusSummary = "No wallet.google.com link, Save JWT, or Wallet JSON found in clipboard.", isError = true)
+            }
+            return
+        }
+        processSharedWalletText(clipText)
+    }
+
+    fun removeWalletWebCandidate(id: String) {
+        _walletWebState.update { state ->
+            state.copy(candidates = state.candidates.filterNot { it.id == id })
+        }
+    }
+
+    fun clearWalletWebResults() {
+        _walletWebState.value = WalletWebUiState()
+    }
+
+    fun confirmImportWalletWebPasses() {
+        val toImport = _walletWebState.value.candidates
+        if (toImport.isEmpty()) return
+        viewModelScope.launch {
+            var count = 0
+            for (pass in toImport) {
+                runCatching { repository.savePass(pass) }
+                    .onSuccess { count++ }
+            }
+            _walletWebState.value = WalletWebUiState(
+                candidates = emptyList(),
+                statusSummary = "Encrypted & imported $count pass${if (count == 1) "" else "es"} from wallet.google.com",
+                isError = false
+            )
+            _snackbarEvents.tryEmit("Encrypted & imported $count wallet.google.com pass${if (count == 1) "" else "es"}")
         }
     }
 
@@ -667,10 +783,13 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             var skipped = 0
             withContext(Dispatchers.IO) {
                 uris.forEachIndexed { idx, uri ->
-                    _migrationState.value = _migrationState.value.copy(
-                        progressText = "Scanning ${idx + 1} of ${uris.size} (${sourceType.label})…",
-                        progressFraction = (idx + 1).toFloat() / uris.size.toFloat()
-                    )
+                    ensureActive()
+                    _migrationState.update { state ->
+                        state.copy(
+                            progressText = "Scanning ${idx + 1} of ${uris.size} (${sourceType.label})…",
+                            progressFraction = (idx + 1).toFloat() / uris.size.toFloat()
+                        )
+                    }
                     val discovered = PassMigrationScanner.scanSingleUri(
                         context = getApplication(),
                         uri = uri,

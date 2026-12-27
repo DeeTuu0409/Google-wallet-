@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Clear
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.ErrorOutline
@@ -90,11 +91,15 @@ fun VaultAiScreen(
     extractUiState: AiExtractUiState,
     vaultSummaryText: String,
     onPickScreenshot: () -> Unit,
+    onAutoAiFileImport: () -> Unit = {},
     onExtractText: (String) -> Unit,
     onResetExtraction: () -> Unit,
     onSaveExtractedPass: (DecryptedPass) -> Unit,
+    onSaveBatchPasses: (List<DecryptedPass>) -> Unit = {},
+    onRemoveBatchPass: (String) -> Unit = {},
     onSendChat: (String) -> Unit,
     onClearChat: () -> Unit,
+    onCopyText: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var mode by rememberSaveable { mutableStateOf(VaultAiMode.EXTRACT) }
@@ -247,6 +252,7 @@ fun VaultAiScreen(
                         initialText = lastExtractText,
                         onTextChanged = { lastExtractText = it },
                         onPickScreenshot = onPickScreenshot,
+                        onAutoAiFileImport = onAutoAiFileImport,
                         onExtractText = { text ->
                             lastExtractText = text
                             onExtractText(text)
@@ -266,7 +272,13 @@ fun VaultAiScreen(
                             lastExtractText = ""
                             onResetExtraction()
                             onSaveExtractedPass(pass)
-                        }
+                        },
+                        onSaveBatchPasses = { list ->
+                            lastExtractText = ""
+                            onResetExtraction()
+                            onSaveBatchPasses(list)
+                        },
+                        onRemoveBatchPass = onRemoveBatchPass
                     )
 
                     VaultAiMode.ADVISOR -> AdvisorChatPane(
@@ -277,6 +289,7 @@ fun VaultAiScreen(
                             lastChatPrompt = prompt
                             onSendChat(prompt)
                         },
+                        onCopyText = onCopyText,
                         onRetry = {
                             if (lastChatPrompt.isNotBlank()) {
                                 onSendChat(lastChatPrompt)
@@ -296,10 +309,13 @@ private fun SmartExtractPane(
     initialText: String,
     onTextChanged: (String) -> Unit,
     onPickScreenshot: () -> Unit,
+    onAutoAiFileImport: () -> Unit,
     onExtractText: (String) -> Unit,
     onRetry: () -> Unit,
     onReset: () -> Unit,
-    onSaveExtractedPass: (DecryptedPass) -> Unit
+    onSaveExtractedPass: (DecryptedPass) -> Unit,
+    onSaveBatchPasses: (List<DecryptedPass>) -> Unit,
+    onRemoveBatchPass: (String) -> Unit
 ) {
     var inputText by rememberSaveable { mutableStateOf(initialText) }
     LaunchedEffect(initialText) {
@@ -307,7 +323,7 @@ private fun SmartExtractPane(
             inputText = ""
         }
     }
-    val isLoading = extractUiState is AiExtractUiState.Loading
+    val isLoading = extractUiState is AiExtractUiState.Loading || extractUiState is AiExtractUiState.BatchLoading
 
     Column(
         modifier = Modifier
@@ -367,18 +383,35 @@ private fun SmartExtractPane(
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Analyze Pass Screenshot",
+                            text = "Auto AI File Import",
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Pick a ticket, gift card, or loyalty screenshot from your gallery.",
+                            text = "Pick any PDF, email, HTML, JSON, ZIP, PKPASS, or screenshot — Gemini extracts every pass automatically.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
                 Button(
+                    onClick = onAutoAiFileImport,
+                    enabled = !isLoading,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("ai_auto_file_import_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AutoAwesome,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Auto AI Import Any File(s)")
+                }
+                OutlinedButton(
                     onClick = onPickScreenshot,
                     enabled = !isLoading,
                     shape = RoundedCornerShape(14.dp),
@@ -475,6 +508,47 @@ private fun SmartExtractPane(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 4.dp)
                 )
+            }
+
+            is AiExtractUiState.BatchLoading -> {
+                val progress = if (extractUiState.totalFiles > 0) {
+                    extractUiState.currentIndex.toFloat() / extractUiState.totalFiles.toFloat()
+                } else 0f
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ai_extract_batch_loading")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.AutoAwesome,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = "Analyzing ${extractUiState.currentIndex}/${extractUiState.totalFiles}: ${extractUiState.fileName}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { progress.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
             }
 
             is AiExtractUiState.Loading -> {
@@ -675,6 +749,96 @@ private fun SmartExtractPane(
                     }
                 }
             }
+
+            is AiExtractUiState.BatchSuccess -> {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ai_extract_batch_success")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.AutoAwesome,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Extracted ${extractUiState.passes.size} Pass${if (extractUiState.passes.size == 1) "" else "es"}",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        if (extractUiState.summary.isNotBlank()) {
+                            Text(
+                                text = extractUiState.summary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        extractUiState.passes.forEach { pass ->
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                PassWalletCard(
+                                    pass = pass,
+                                    hideValues = false,
+                                    showBiometricBadge = false,
+                                    onClick = {},
+                                    onTogglePin = {}
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    TextButton(onClick = { onRemoveBatchPass(pass.id) }) {
+                                        Text("Skip")
+                                    }
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onReset,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("ai_clear_batch_button")
+                            ) {
+                                Text("Clear")
+                            }
+                            Button(
+                                onClick = { onSaveBatchPasses(extractUiState.passes) },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1.8f)
+                                    .height(48.dp)
+                                    .testTag("ai_save_batch_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Lock,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Encrypt & Save All (${extractUiState.passes.size})")
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -701,6 +865,7 @@ private fun AdvisorChatPane(
     chatUiState: AiChatUiState,
     vaultSummaryText: String,
     onSendMessage: (String) -> Unit,
+    onCopyText: (String) -> Unit,
     onRetry: () -> Unit
 ) {
     var draft by rememberSaveable { mutableStateOf("") }
@@ -717,8 +882,14 @@ private fun AdvisorChatPane(
         )
     }
 
-    LaunchedEffect(messages.size, streamingText?.length, chatUiState is AiChatUiState.Loading) {
-        val targetIndex = messages.size + (if (streamingText != null || chatUiState is AiChatUiState.Loading) 1 else 0)
+    LaunchedEffect(
+        messages.size,
+        streamingText?.length,
+        chatUiState is AiChatUiState.Loading,
+        chatUiState is AiChatUiState.Error
+    ) {
+        val hasFooter = streamingText != null || chatUiState is AiChatUiState.Loading || chatUiState is AiChatUiState.Error
+        val targetIndex = messages.size + (if (hasFooter) 1 else 0)
         if (targetIndex > 0) {
             listState.animateScrollToItem(targetIndex)
         }
@@ -763,7 +934,13 @@ private fun AdvisorChatPane(
             }
 
             items(messages, key = { it.id }) { msg ->
-                ChatBubble(text = msg.text, isUser = msg.isUser)
+                ChatBubble(
+                    text = msg.text,
+                    isUser = msg.isUser,
+                    onCopy = if (!msg.isUser) {
+                        { onCopyText(msg.text) }
+                    } else null
+                )
             }
 
             if (chatUiState is AiChatUiState.Loading) {
@@ -903,7 +1080,8 @@ private fun AdvisorChatPane(
 private fun ChatBubble(
     text: String,
     isUser: Boolean,
-    isStreaming: Boolean = false
+    isStreaming: Boolean = false,
+    onCopy: (() -> Unit)? = null
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -943,17 +1121,42 @@ private fun ChatBubble(
             } else null,
             modifier = Modifier.widthIn(max = 520.dp)
         ) {
-            Text(
-                text = text,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = if (isUser) FontWeight.Medium else FontWeight.Normal,
-                color = if (isUser) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                },
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-            )
+            Column {
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (isUser) FontWeight.Medium else FontWeight.Normal,
+                    color = if (isUser) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    modifier = Modifier.padding(
+                        start = 14.dp,
+                        end = 14.dp,
+                        top = 10.dp,
+                        bottom = if (onCopy != null && !isStreaming) 2.dp else 10.dp
+                    )
+                )
+                if (onCopy != null && !isStreaming) {
+                    Row(
+                        modifier = Modifier.align(Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = onCopy,
+                            modifier = Modifier.testTag("ai_bubble_copy_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ContentCopy,
+                                contentDescription = stringResource(R.string.cd_copy),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

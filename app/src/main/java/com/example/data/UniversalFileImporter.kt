@@ -154,6 +154,28 @@ object UniversalFileImporter {
         )
     }
 
+    /**
+     * Parses passes from a URI in memory without writing temporary encrypted files to disk.
+     * Used by PassMigrationScanner during dry-run discovery scans.
+     */
+    fun parseUriForPreview(context: Context, uri: Uri): List<DecryptedPass> {
+        val displayName = sanitizeFileName(queryDisplayName(context, uri))
+        val detectedMime = context.contentResolver.getType(uri)
+            ?.takeIf { it.isNotBlank() }
+            ?: guessMimeFromName(displayName)
+        val ext = extractExtension(displayName, detectedMime)
+        val rawBytes = readUriBytesBounded(context, uri, MAX_FILE_BYTES)
+        return runCatching {
+            extractPassesFromBytes(
+                bytes = rawBytes,
+                displayName = displayName,
+                extension = ext,
+                mimeType = detectedMime,
+                fileId = ""
+            ).map { it.copy(attachedFileId = null) }
+        }.getOrDefault(emptyList())
+    }
+
     private fun queryDisplayName(context: Context, uri: Uri): String? {
         runCatching {
             context.contentResolver.query(
@@ -255,7 +277,7 @@ object UniversalFileImporter {
         return "${extension.uppercase(Locale.US)} · Encrypted binary vault item"
     }
 
-    private fun extractPassesFromBytes(
+    internal fun extractPassesFromBytes(
         bytes: ByteArray,
         displayName: String,
         extension: String,
@@ -267,14 +289,20 @@ object UniversalFileImporter {
                 listOfNotNull(parsePkPassZip(bytes, displayName, fileId))
             extension == "pkpasses" || mimeType == "application/vnd.apple.pkpasses" ->
                 parsePkPassesBundle(bytes, displayName, fileId)
-            extension == "json" || mimeType == "application/json" ->
-                parseJsonPasses(bytes, displayName, fileId)
+            extension == "zip" || mimeType == "application/zip" ->
+                GoogleWalletWebImporter.parseTakeoutZipOrJson(bytes, displayName, fileId)
+            extension == "json" || mimeType == "application/json" -> {
+                val walletParsed = GoogleWalletWebImporter.parseTakeoutZipOrJson(bytes, displayName, fileId)
+                if (walletParsed.isNotEmpty()) walletParsed else parseJsonPasses(bytes, displayName, fileId)
+            }
             extension == "csv" || mimeType == "text/csv" ->
                 parseCsvPasses(bytes, fileId)
             extension == "ics" || mimeType == "text/calendar" ->
                 parseIcsEvent(bytes, displayName, fileId)
             extension == "vcf" || mimeType == "text/vcard" ->
                 parseVcfCard(bytes, displayName, fileId)
+            extension in setOf("html", "htm", "mhtml") || mimeType == "text/html" ->
+                GoogleWalletWebImporter.parseTakeoutZipOrJson(bytes, displayName, fileId)
             mimeType.startsWith("image/") || extension in setOf("png", "jpg", "jpeg", "webp") ->
                 parseImageBarcode(bytes, displayName, fileId)
             else -> emptyList()
@@ -433,7 +461,7 @@ object UniversalFileImporter {
                 when {
                     root.has("passes") && root.opt("passes") is JSONArray -> root.getJSONArray("passes")
                     root.has("items") && root.opt("items") is JSONArray -> root.getJSONArray("items")
-                    root.has("loyaltyObjects") -> root.getJSONArray("loyaltyObjects")
+                    root.has("loyaltyObjects") && root.opt("loyaltyObjects") is JSONArray -> root.getJSONArray("loyaltyObjects")
                     else -> JSONArray().put(root)
                 }
             }
@@ -464,19 +492,23 @@ object UniversalFileImporter {
             }.getOrDefault(if (value.isNotBlank()) BarcodeKind.QR_CODE else BarcodeKind.NONE)
 
             val explicitAmount = when {
-                obj.has("valueAmount") && !obj.isNull("valueAmount") -> obj.optDouble("valueAmount").takeIf { !it.isNaN() }
-                obj.has("balance") && !obj.isNull("balance") -> obj.optDouble("balance").takeIf { !it.isNaN() }
-                obj.has("points") && !obj.isNull("points") -> obj.optDouble("points").takeIf { !it.isNaN() }
-                obj.has("amount") && !obj.isNull("amount") -> obj.optDouble("amount").takeIf { !it.isNaN() }
+                obj.has("valueAmount") && !obj.isNull("valueAmount") -> obj.optDouble("valueAmount").takeIf { it.isFinite() }
+                obj.has("balance") && !obj.isNull("balance") -> obj.optDouble("balance").takeIf { it.isFinite() }
+                obj.has("points") && !obj.isNull("points") -> obj.optDouble("points").takeIf { it.isFinite() }
+                obj.has("amount") && !obj.isNull("amount") -> obj.optDouble("amount").takeIf { it.isFinite() }
                 else -> null
             }
-            val explicitUnit = when {
-                obj.has("valueUnit") -> runCatching {
-                    ValueUnit.valueOf(obj.optString("valueUnit", "").uppercase(Locale.US))
-                }.getOrDefault(ValueUnit.USD)
-                obj.has("points") -> ValueUnit.POINTS
+            val inferredFallbackUnit = when {
+                obj.has("points") && explicitAmount != null -> ValueUnit.POINTS
                 explicitAmount != null -> ValueUnit.USD
                 else -> ValueUnit.NONE
+            }
+            val explicitUnit = if (obj.has("valueUnit") && !obj.isNull("valueUnit")) {
+                runCatching {
+                    ValueUnit.valueOf(obj.optString("valueUnit", "").uppercase(Locale.US))
+                }.getOrDefault(inferredFallbackUnit)
+            } else {
+                inferredFallbackUnit
             }
 
             results.add(
@@ -529,10 +561,26 @@ object UniversalFileImporter {
             val title = cols.getOrNull(titleIdx).orEmpty().trim()
             val value = cols.getOrNull(valueIdx).orEmpty().trim()
             if (title.isBlank() && value.isBlank()) continue
-            val catRaw = cols.getOrNull(catIdx).orEmpty().uppercase(Locale.US)
-            val category = PassCategory.entries.firstOrNull {
-                catRaw.contains(it.name.take(4)) || catRaw.contains(it.shortLabel.uppercase(Locale.US))
-            } ?: PassCategory.LOYALTY
+            val catRaw = cols.getOrNull(catIdx).orEmpty().trim().lowercase(Locale.US)
+            val category = when {
+                catRaw == "id" || catRaw.contains("id_doc") || catRaw.contains("passport") ||
+                    catRaw.contains("license") || catRaw.contains("identity") -> PassCategory.ID_DOCUMENT
+                catRaw.contains("pay") || catRaw.contains("credit") || catRaw.contains("debit") ||
+                    catRaw.contains("gift") || catRaw.contains("card") -> PassCategory.PAYMENT
+                catRaw.contains("board") || catRaw.contains("flight") || catRaw.contains("transit") ||
+                    catRaw.contains("train") || catRaw.contains("air") -> PassCategory.BOARDING
+                catRaw.contains("event") || catRaw.contains("ticket") || catRaw.contains("concert") ||
+                    catRaw.contains("movie") -> PassCategory.EVENT
+                catRaw.contains("member") || catRaw.contains("gym") || catRaw.contains("access") ||
+                    catRaw.contains("club") -> PassCategory.MEMBERSHIP
+                catRaw.contains("loyal") || catRaw.contains("reward") || catRaw.contains("point") ||
+                    catRaw.contains("store") || catRaw.contains("coupon") -> PassCategory.LOYALTY
+                catRaw.isEmpty() -> PassCategory.LOYALTY
+                else -> PassCategory.entries.firstOrNull {
+                    it.name.equals(catRaw, ignoreCase = true) ||
+                        it.shortLabel.equals(catRaw, ignoreCase = true)
+                } ?: PassCategory.OTHER
+            }
 
             val rawBal = cols.getOrNull(balanceIdx).orEmpty().trim()
             val headerLbl = headers.getOrNull(balanceIdx).orEmpty()

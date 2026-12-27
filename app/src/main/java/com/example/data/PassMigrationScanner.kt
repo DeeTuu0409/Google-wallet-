@@ -50,7 +50,7 @@ object PassMigrationScanner {
     )
 
     private val WALLET_URL_REGEX = Regex(
-        """https://(?:pay\.google\.com/gp/v/save|wallet\.google\.com/[^\s"'<>]+|w\.google\.com/[^\s"'<>]+)""",
+        """https://(?:pay\.google\.com/gp/v/save/[^\s"'<>]+|wallet\.google\.com/[^\s"'<>]+|w\.google\.com/[^\s"'<>]+)""",
         RegexOption.IGNORE_CASE
     )
     private val CONFIRMATION_REGEX = Regex(
@@ -63,6 +63,9 @@ object PassMigrationScanner {
         """(?i)([0-9][0-9,]{1,9})\s*(?:points?|pts|reward\s+points?|miles?|stars?)"""
     )
     private val CURRENCY_INLINE_REGEX = Regex("""(\$|€|£)\s*([0-9][0-9,]*\.[0-9]{2})""")
+    private val EXPIRY_DATE_REGEX = Regex(
+        """(?i)(?:expir(?:es?|ation)|valid\s+(?:until|thru|through)|event\s+date|date)\s*[:=\-]?\s*(\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{2,4})"""
+    )
 
     fun collectTreeUris(context: Context, treeUri: Uri): List<Uri> {
         val result = mutableListOf<Uri>()
@@ -141,6 +144,7 @@ object PassMigrationScanner {
                         createdAt = now,
                         updatedAt = now
                     )
+                    val isDup = isDuplicateOf(pass, existingPasses)
                     found.add(
                         MigrationCandidate(
                             pass = pass,
@@ -148,9 +152,9 @@ object PassMigrationScanner {
                             sourceFileName = name,
                             sourceType = sourceType,
                             confidenceLabel = "Barcode verified (${decoded.kind.label})",
-                            walletSaveUrl = walletUrl,
-                            isDuplicate = isDuplicateOf(pass, existingPasses),
-                            isSelected = !isDuplicateOf(pass, existingPasses)
+                            walletSaveUrl = walletUrl?.trimEnd('.', ',', ';', ':', ')', ']'),
+                            isDuplicate = isDup,
+                            isSelected = !isDup
                         )
                     )
                 }
@@ -169,32 +173,29 @@ object PassMigrationScanner {
             }
 
             ext in setOf("pkpass", "pkpasses", "json", "csv", "ics", "vcf") -> {
-                // Delegate directly to UniversalFileImporter parsing via in-memory temp copy check
-                val tempResult = runCatching { UniversalFileImporter.importUri(context, uri) }.getOrNull()
-                if (tempResult != null) {
-                    // Clean up the temporary encrypted blob from the dry-run scan; we'll store permanently on confirm
-                    UniversalFileImporter.deleteEncryptedBlob(context, tempResult.fileEntity.encryptedStorageName)
-                    for (p in tempResult.extractedPasses) {
-                        val dup = isDuplicateOf(p, existingPasses)
-                        found.add(
-                            MigrationCandidate(
-                                pass = p,
-                                sourceUri = uri,
-                                sourceFileName = name,
-                                sourceType = sourceType,
-                                confidenceLabel = "Parsed ${ext.uppercase(Locale.US)} pass",
-                                isDuplicate = dup,
-                                isSelected = !dup
-                            )
+                // Zero-disk dry-run parse; permanent encrypted storage happens only when user confirms import
+                val previewPasses = runCatching { UniversalFileImporter.parseUriForPreview(context, uri) }
+                    .getOrDefault(emptyList())
+                for (p in previewPasses) {
+                    val dup = isDuplicateOf(p, existingPasses)
+                    found.add(
+                        MigrationCandidate(
+                            pass = p,
+                            sourceUri = uri,
+                            sourceFileName = name,
+                            sourceType = sourceType,
+                            confidenceLabel = "Parsed ${ext.uppercase(Locale.US)} pass",
+                            isDuplicate = dup,
+                            isSelected = !dup
                         )
-                    }
+                    )
                 }
             }
         }
         return found
     }
 
-    private fun parseEmailOrTextForPasses(
+    internal fun parseEmailOrTextForPasses(
         text: String,
         fileName: String,
         uri: Uri,
@@ -216,10 +217,11 @@ object PassMigrationScanner {
         val from = Regex("(?im)^From:\\s*(.+)$").find(text)?.groupValues?.get(1)
             ?.substringBefore('<')?.replace("\"", "")?.trim().orEmpty()
 
-        val walletUrl = WALLET_URL_REGEX.find(cleaned)?.value
+        val walletUrl = WALLET_URL_REGEX.find(cleaned)?.value?.trimEnd('.', ',', ';', ':', ')', ']')
         val codeMatch = CONFIRMATION_REGEX.find(cleaned)
         val balanceMatch = BALANCE_REGEX.find(cleaned) ?: CURRENCY_INLINE_REGEX.find(cleaned)
         val pointsMatch = POINTS_REGEX.find(cleaned)
+        val expiryDate = EXPIRY_DATE_REGEX.find(cleaned)?.groupValues?.getOrNull(1)?.trim().orEmpty()
 
         val hasPassSignal = walletUrl != null ||
             codeMatch != null ||
@@ -273,7 +275,7 @@ object PassMigrationScanner {
             holderName = "",
             primaryValue = extractedCode,
             secondaryValue = "",
-            expiry = "",
+            expiry = expiryDate,
             notes = buildString {
                 append("Scanned from $fileName")
                 if (walletUrl != null) append("\nWallet Link: $walletUrl")

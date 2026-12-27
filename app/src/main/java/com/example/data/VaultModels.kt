@@ -3,6 +3,7 @@ package com.example.data
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 import org.json.JSONObject
+import kotlin.math.abs
 
 enum class PassCategory(val label: String, val shortLabel: String) {
     PAYMENT("Payment Card", "Payment"),
@@ -30,7 +31,8 @@ enum class PassSource(val label: String) {
     CSV("CSV Import"),
     IMAGE_QR("Image Barcode"),
     VCF_ICS("Event / Card File"),
-    ENCRYPTED_BACKUP("Vault Backup")
+    ENCRYPTED_BACKUP("Vault Backup"),
+    WALLET_WEB("wallet.google.com")
 }
 
 enum class FileCategory(val label: String) {
@@ -107,17 +109,8 @@ data class DecryptedPass(
 ) {
     fun formattedValue(): String? {
         val amount = valueAmount ?: return null
-        if (valueUnit == ValueUnit.NONE) return null
-        return if (valueUnit.isCurrency) {
-            "${valueUnit.symbol}${String.format("%,.2f", amount)}"
-        } else {
-            val whole = if (amount % 1.0 == 0.0) {
-                String.format("%,.0f", amount)
-            } else {
-                String.format("%,.1f", amount)
-            }
-            "$whole ${valueUnit.symbol}"
-        }
+        if (!amount.isFinite() || valueUnit == ValueUnit.NONE) return null
+        return formatValueWithUnit(amount, valueUnit)
     }
 
     fun maskedPrimary(): String {
@@ -150,7 +143,7 @@ data class DecryptedPass(
             val kind = runCatching { BarcodeKind.valueOf(entity.barcodeKind) }.getOrDefault(BarcodeKind.NONE)
             val src = runCatching { PassSource.valueOf(entity.source) }.getOrDefault(PassSource.MANUAL)
             val parsedAmount = if (obj.has("valueAmount") && !obj.isNull("valueAmount")) {
-                obj.optDouble("valueAmount").takeIf { !it.isNaN() }
+                obj.optDouble("valueAmount").takeIf { it.isFinite() }
             } else {
                 null
             }
@@ -214,9 +207,25 @@ data class VaultFileItem(
     }
 }
 
+fun formatValueWithUnit(amount: Double, unit: ValueUnit): String {
+    val safeAmount = if (amount.isFinite()) amount else 0.0
+    return if (unit.isCurrency) {
+        val sign = if (safeAmount < 0.0) "-" else ""
+        "$sign${unit.symbol}${String.format("%,.2f", abs(safeAmount))}"
+    } else {
+        val whole = if (safeAmount % 1.0 == 0.0) {
+            String.format("%,.0f", safeAmount)
+        } else {
+            String.format("%,.1f", safeAmount)
+        }
+        "$whole ${unit.symbol}"
+    }
+}
+
 fun formatByteSize(bytes: Long): String {
-    if (bytes < 1024L) return "$bytes B"
-    val kb = bytes / 1024.0
+    val safe = bytes.coerceAtLeast(0L)
+    if (safe < 1024L) return "$safe B"
+    val kb = safe / 1024.0
     if (kb < 1024.0) return String.format("%.1f KB", kb)
     val mb = kb / 1024.0
     return String.format("%.2f MB", mb)
