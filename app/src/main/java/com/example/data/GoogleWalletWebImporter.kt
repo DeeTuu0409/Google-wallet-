@@ -51,6 +51,8 @@ object GoogleWalletWebImporter {
             text.contains("giftCardObjects", ignoreCase = true) ||
             text.contains("eventTicketObjects", ignoreCase = true) ||
             text.contains("flightObjects", ignoreCase = true) ||
+            text.contains("transitObjects", ignoreCase = true) ||
+            text.contains("offerObjects", ignoreCase = true) ||
             text.contains("genericObjects", ignoreCase = true)
     }
 

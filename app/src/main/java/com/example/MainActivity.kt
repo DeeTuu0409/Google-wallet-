@@ -219,8 +219,8 @@ private fun VaultPassAppRoot(
     val migrationState by viewModel.migrationState.collectAsStateWithLifecycle()
     val walletWebState by viewModel.walletWebState.collectAsStateWithLifecycle()
 
-    LaunchedEffect(walletWebState.candidates.size) {
-        if (walletWebState.candidates.isNotEmpty() && !showWalletWebImport) {
+    LaunchedEffect(walletWebState.importEventId) {
+        if (walletWebState.importEventId > 0L && walletWebState.candidates.isNotEmpty() && !showWalletWebImport) {
             showWalletWebImport = true
         }
     }
@@ -242,6 +242,15 @@ private fun VaultPassAppRoot(
     ) { uris ->
         if (uris.isNotEmpty()) {
             viewModel.importFiles(uris)
+        }
+    }
+
+    // Zero-permission Takeout ZIP / JSON / HTML / PKPASS preview importer for wallet.google.com flow
+    val walletTakeoutImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.importWalletTakeoutFiles(uris)
         }
     }
 
@@ -494,7 +503,7 @@ private fun VaultPassAppRoot(
                                         "Could not open Google Takeout"
                                     )
                                 },
-                                onImportTakeoutFiles = { importAnyFilesLauncher.launch(arrayOf("*/*")) },
+                                onImportTakeoutFiles = { walletTakeoutImportLauncher.launch(arrayOf("*/*")) },
                                 onCheckClipboard = viewModel::checkClipboardForWalletPasses,
                                 onParseInput = viewModel::parseWalletWebInput,
                                 onConfirmImportAll = {
@@ -710,7 +719,8 @@ private fun VaultPassAppRoot(
                                             activeTab = VaultTab.VAULT
                                         },
                                         onSaveBatchPasses = { passes ->
-                                            passes.forEach { viewModel.savePass(it) }
+                                            viewModel.saveBatchPasses(passes)
+                                            aiViewModel.resetExtraction()
                                             activeTab = VaultTab.VAULT
                                         },
                                         onRemoveBatchPass = aiViewModel::removeBatchExtractedPass,
@@ -776,6 +786,8 @@ private fun VaultPassAppRoot(
                                         onWipeAllData = {
                                             requireAuthForDowngrade(false, "Authenticate to permanently erase all vault data") {
                                                 viewModel.wipeAllData()
+                                                aiViewModel.clearChat()
+                                                aiViewModel.resetExtraction()
                                             }
                                         }
                                     )

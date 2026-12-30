@@ -312,14 +312,17 @@ class VaultAiViewModel : ViewModel() {
                             "Do NOT output full payment card PANs, CVVs, or SSNs in primaryValue."
                     )
                 }
-                val jsonString = runWithFallback(primaryExtractorModel, fallbackExtractorModel) { model ->
-                    val buffer = StringBuilder()
-                    model.generateContentStream(multimodalPrompt).collect { chunk ->
-                        buffer.append(chunk.text.orEmpty())
+                val jsonString = try {
+                    runWithFallback(primaryExtractorModel, fallbackExtractorModel) { model ->
+                        val buffer = StringBuilder()
+                        model.generateContentStream(multimodalPrompt).collect { chunk ->
+                            buffer.append(chunk.text.orEmpty())
+                        }
+                        buffer.toString()
                     }
-                    buffer.toString()
+                } finally {
+                    bitmap.recycle()
                 }
-                bitmap.recycle()
                 handleExtractedJson(jsonString)
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Image pass extraction timed out", e)
@@ -355,12 +358,13 @@ class VaultAiViewModel : ViewModel() {
                     fileName = fileName
                 )
                 try {
-                    // 1. Fast offline structured parser first (PKPASS, Takeout ZIP, Wallet JSON, CSV, ICS, VCF)
+                    // 1. Fast offline structured parser first (PKPASS, Takeout ZIP, Wallet JSON, HTML, CSV, ICS, VCF)
                     val ext = fileName.substringAfterLast('.', "").lowercase()
                     val mime = appContext.contentResolver.getType(uri).orEmpty().lowercase()
-                    if (ext in setOf("pkpass", "pkpasses", "zip", "ics", "vcf")) {
+                    if (ext in setOf("pkpass", "pkpasses", "zip", "ics", "vcf", "json", "csv", "html", "htm")) {
                         val offlinePasses = withContext(Dispatchers.IO) {
-                            UniversalFileImporter.parseUriForPreview(appContext, uri)
+                            runCatching { UniversalFileImporter.parseUriForPreview(appContext, uri) }
+                                .getOrDefault(emptyList())
                         }
                         if (offlinePasses.isNotEmpty()) {
                             localParsedCount += offlinePasses.size

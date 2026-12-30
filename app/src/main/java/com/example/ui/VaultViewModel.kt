@@ -495,6 +495,33 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun saveBatchPasses(passes: List<DecryptedPass>) {
+        if (passes.isEmpty()) return
+        viewModelScope.launch {
+            val existingKeys = _decryptedPasses.value.map { passDedupKey(it) }.toMutableSet()
+            var savedCount = 0
+            var skippedDupes = 0
+            for (pass in passes) {
+                val key = passDedupKey(pass)
+                if (!existingKeys.add(key)) {
+                    skippedDupes++
+                    continue
+                }
+                runCatching { repository.savePass(pass) }
+                    .onSuccess { savedCount++ }
+            }
+            val msg = buildString {
+                append("Encrypted & saved $savedCount pass${if (savedCount == 1) "" else "es"}")
+                if (skippedDupes > 0) append(" ($skippedDupes duplicate${if (skippedDupes == 1) "" else "s"} skipped)")
+            }
+            _snackbarEvents.tryEmit(msg)
+        }
+    }
+
+    private fun passDedupKey(pass: DecryptedPass): String {
+        return "${pass.title.trim().lowercase()}|${pass.primaryValue.trim().lowercase()}|${pass.category.name}"
+    }
+
     fun togglePassPinned(pass: DecryptedPass) {
         viewModelScope.launch {
             repository.setPassPinned(pass.id, !pass.isPinned)
@@ -538,28 +565,62 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         val result = GoogleWalletWebImporter.parseSharedTextOrLink(rawText)
         if (result.passes.isNotEmpty()) {
             _walletWebState.update { state ->
-                val merged = (state.candidates + result.passes).distinctBy {
-                    "${it.title.lowercase()}|${it.primaryValue.lowercase()}|${it.category.name}"
-                }
+                val merged = (state.candidates + result.passes).distinctBy { passDedupKey(it) }
                 WalletWebUiState(
                     candidates = merged,
                     statusSummary = result.sourceSummary,
-                    isError = false
+                    isError = false,
+                    importEventId = System.currentTimeMillis()
                 )
             }
             _snackbarEvents.tryEmit(result.sourceSummary)
         } else {
-            _walletWebState.value = WalletWebUiState(
-                candidates = _walletWebState.value.candidates,
-                statusSummary = result.sourceSummary,
-                isError = true
-            )
+            _walletWebState.update { state ->
+                state.copy(
+                    statusSummary = result.sourceSummary,
+                    isError = true
+                )
+            }
             _snackbarEvents.tryEmit(result.sourceSummary)
         }
     }
 
     fun parseWalletWebInput(rawText: String) {
         processSharedWalletText(rawText)
+    }
+
+    fun importWalletTakeoutFiles(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val discovered = mutableListOf<DecryptedPass>()
+            var lastErr: String? = null
+            withContext(Dispatchers.IO) {
+                for (uri in uris) {
+                    runCatching { UniversalFileImporter.parseUriForPreview(getApplication(), uri) }
+                        .onSuccess { discovered.addAll(it) }
+                        .onFailure { lastErr = it.message }
+                }
+            }
+            if (discovered.isNotEmpty()) {
+                _walletWebState.update { state ->
+                    val merged = (state.candidates + discovered).distinctBy { passDedupKey(it) }
+                    WalletWebUiState(
+                        candidates = merged,
+                        statusSummary = "Decoded ${discovered.size} pass${if (discovered.size == 1) "" else "es"} from ${uris.size} file${if (uris.size == 1) "" else "s"} — ready to encrypt & import.",
+                        isError = false,
+                        importEventId = System.currentTimeMillis()
+                    )
+                }
+                _snackbarEvents.tryEmit("Found ${discovered.size} pass${if (discovered.size == 1) "" else "es"} ready to import")
+            } else {
+                _walletWebState.update { state ->
+                    state.copy(
+                        statusSummary = lastErr ?: "No Google Wallet passes found in selected file(s). Export Takeout JSON/ZIP or .pkpass.",
+                        isError = true
+                    )
+                }
+            }
+        }
     }
 
     fun checkClipboardForWalletPasses() {
@@ -601,17 +662,28 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         val toImport = _walletWebState.value.candidates
         if (toImport.isEmpty()) return
         viewModelScope.launch {
+            val existingKeys = _decryptedPasses.value.map { passDedupKey(it) }.toMutableSet()
             var count = 0
+            var skippedDupes = 0
             for (pass in toImport) {
+                val key = passDedupKey(pass)
+                if (!existingKeys.add(key)) {
+                    skippedDupes++
+                    continue
+                }
                 runCatching { repository.savePass(pass) }
                     .onSuccess { count++ }
             }
+            val summary = buildString {
+                append("Encrypted & imported $count pass${if (count == 1) "" else "es"} from wallet.google.com")
+                if (skippedDupes > 0) append(" ($skippedDupes duplicate${if (skippedDupes == 1) "" else "s"} skipped)")
+            }
             _walletWebState.value = WalletWebUiState(
                 candidates = emptyList(),
-                statusSummary = "Encrypted & imported $count pass${if (count == 1) "" else "es"} from wallet.google.com",
+                statusSummary = summary,
                 isError = false
             )
-            _snackbarEvents.tryEmit("Encrypted & imported $count wallet.google.com pass${if (count == 1) "" else "es"}")
+            _snackbarEvents.tryEmit(summary)
         }
     }
 
@@ -886,12 +958,16 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     fun wipeAllData() {
         viewModelScope.launch {
+            clipboardClearJob?.cancel()
             repository.wipeAllVaultData()
             _decryptedPasses.value = emptyList()
             _selectedPassId.value = null
             _selectedFileId.value = null
             _selectedFilePreview.value = null
+            _pendingSharedUris.value = emptyList()
+            _pendingSharedTexts.value = emptyList()
             _migrationState.value = MigrationScannerUiState()
+            _walletWebState.value = WalletWebUiState()
             _snackbarEvents.tryEmit("All vault passes & encrypted files erased")
         }
     }

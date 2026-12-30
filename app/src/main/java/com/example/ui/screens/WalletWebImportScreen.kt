@@ -60,7 +60,8 @@ import com.example.ui.components.PassWalletCard
 data class WalletWebUiState(
     val candidates: List<DecryptedPass> = emptyList(),
     val statusSummary: String? = null,
-    val isError: Boolean = false
+    val isError: Boolean = false,
+    val importEventId: Long = 0L
 )
 
 @OptIn(ExperimentalLayoutApi::class)

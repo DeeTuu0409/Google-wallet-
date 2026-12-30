@@ -33,7 +33,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Flight
 import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.InsertDriveFile
+import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Loyalty
 import androidx.compose.material.icons.outlined.PushPin
@@ -132,7 +132,7 @@ fun fileCategoryIcon(category: FileCategory): ImageVector = when (category) {
     FileCategory.IMAGE -> Icons.Outlined.Image
     FileCategory.ARCHIVE -> Icons.Outlined.Archive
     FileCategory.DATA -> Icons.Outlined.DataObject
-    FileCategory.BINARY_OTHER -> Icons.Outlined.InsertDriveFile
+    FileCategory.BINARY_OTHER -> Icons.AutoMirrored.Outlined.InsertDriveFile
 }
 
 @OptIn(ExperimentalLayoutApi::class)

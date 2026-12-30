@@ -311,6 +311,9 @@ class VaultCoreUnitTest {
         val linkOnly = GoogleWalletWebImporter.parseSharedTextOrLink("https://wallet.google.com/wallet/passes/loyalty123")
         assertEquals(1, linkOnly.passes.size)
         assertEquals(PassSource.WALLET_WEB, linkOnly.passes[0].source)
+
+        assertTrue(GoogleWalletWebImporter.containsWalletSignal("""{"transitObjects":[]}"""))
+        assertTrue(GoogleWalletWebImporter.containsWalletSignal("""{"offerObjects":[]}"""))
     }
 
     // ---- PassMigrationScanner ----
