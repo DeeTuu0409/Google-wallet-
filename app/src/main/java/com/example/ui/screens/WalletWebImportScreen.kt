@@ -153,7 +153,7 @@ fun WalletWebImportScreen(
                             modifier = Modifier.size(20.dp)
                         )
                         Text(
-                            text = "Google blocks third-party apps from logging into wallet.google.com directly or reading payment card numbers. Use Google Takeout, Save-to-Wallet links, or Chrome Share → VaultPass to auto-import passes safely without ever entering your Google password.",
+                            text = "Google blocks third-party apps from logging into wallet.google.com directly or reading payment card numbers. Use Google Takeout, Save-to-Wallet links, or Chrome Share → Alt Vault to auto-import passes safely without ever entering your Google password.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -179,7 +179,7 @@ fun WalletWebImportScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Open wallet.google.com in your browser to share pass links straight to VaultPass, or export everything via Google Takeout.",
+                            text = "Open wallet.google.com in your browser to share pass links straight to Alt Vault, or export everything via Google Takeout.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

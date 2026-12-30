@@ -876,7 +876,7 @@ private fun AdvisorChatPane(
     val starterPrompts = remember(vaultSummaryText) {
         listOf(
             "Harden Google Wallet" to "Give me a quick checklist to lock down Google Wallet security on Android.",
-            "Migrate .pkpass files" to "How can I safely transfer all my .pkpass tickets and loyalty cards into VaultPass?",
+            "Migrate .pkpass files" to "How can I safely transfer all my .pkpass tickets and loyalty cards into Alt Vault?",
             "Spot fake tickets" to "What red flags help me spot fake event tickets or phishing pass emails?",
             "Analyze my vault totals" to "Review this anonymized snapshot of my vault totals and suggest ways to organize or protect them (no personal data included): $vaultSummaryText"
         )
@@ -1024,7 +1024,7 @@ private fun AdvisorChatPane(
             OutlinedTextField(
                 value = draft,
                 onValueChange = { draft = it },
-                placeholder = { Text("Ask VaultPass Advisor…") },
+                placeholder = { Text("Ask Alt Vault Advisor…") },
                 maxLines = 4,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(

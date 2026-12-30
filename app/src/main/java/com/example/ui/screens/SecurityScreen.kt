@@ -173,7 +173,7 @@ fun SecurityScreen(
                     ) {
                         ToggleRow(
                             title = "Biometric & Device Lock",
-                            subtitle = "Require fingerprint, face, or screen lock to unlock VaultPass",
+                            subtitle = "Require fingerprint, face, or screen lock to unlock Alt Vault",
                             checked = uiState.settings.biometricLockEnabled,
                             onCheckedChange = onToggleBiometric,
                             tag = "toggle_biometric"

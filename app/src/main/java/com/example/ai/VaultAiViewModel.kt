@@ -88,7 +88,7 @@ sealed interface AiChatUiState {
 class VaultAiViewModel : ViewModel() {
     private val advisorSystemPrompt = content {
         text(
-            "You are VaultPass Advisor, a concise, practical mobile security and digital wallet assistant. " +
+            "You are Alt Vault Advisor, a concise, practical mobile security and digital wallet assistant. " +
                 "Help users harden Google Wallet, organize passes/loyalty points, verify suspicious tickets, " +
                 "and migrate .pkpass, PDF, CSV, JSON, or screenshot passes safely. " +
                 "Never ask users to paste full credit card numbers, CVVs, SSNs, or passwords. " +
@@ -102,7 +102,7 @@ class VaultAiViewModel : ViewModel() {
             "issuer" to Schema.string(description = "Brand, airline, store, or issuing organization"),
             "category" to Schema.enumeration(
                 values = PassCategory.entries.map { it.name },
-                description = "Best matching VaultPass category"
+                description = "Best matching Alt Vault category"
             ),
             "barcodeKind" to Schema.enumeration(
                 values = BarcodeKind.entries.map { it.name },

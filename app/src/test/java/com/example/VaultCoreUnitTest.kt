@@ -6,6 +6,8 @@ import android.util.Base64
 import com.example.ai.VaultAiViewModel
 import com.example.data.BarcodeKind
 import com.example.data.DecryptedPass
+import com.example.data.FinanceRepository
+import com.example.data.FxRatesSnapshot
 import com.example.data.GoogleWalletWebImporter
 import com.example.data.PassCategory
 import com.example.data.PassEntity
@@ -420,6 +422,48 @@ class VaultCoreUnitTest {
             assertEquals(payload, decoded!!.content)
             assertEquals(kind, decoded.kind)
         }
+    }
+
+    @Test
+    fun `BarcodeEngine smartParseScannedPayload detects WiFi, Wallet links, and masks PANs`() {
+        val wifi = BarcodeEngine.smartParseScannedPayload("WIFI:T:WPA;S:AirportGuest;P:secret123;;", BarcodeKind.QR_CODE)
+        assertEquals("Wi-Fi: AirportGuest", wifi.pass.title)
+        assertEquals("secret123", wifi.pass.secondaryValue)
+        assertFalse(wifi.isWalletWebLink)
+
+        val wallet = BarcodeEngine.smartParseScannedPayload("https://wallet.google.com/wallet/passes/abc", BarcodeKind.QR_CODE)
+        assertTrue(wallet.isWalletWebLink)
+        assertEquals(PassSource.WALLET_WEB, wallet.pass.source)
+
+        val pan = BarcodeEngine.smartParseScannedPayload("4539148803436467", BarcodeKind.CODE_128)
+        assertEquals("•••• 6467", pan.pass.primaryValue)
+        assertEquals(PassCategory.PAYMENT, pan.pass.category)
+        assertEquals(BarcodeKind.NONE, pan.pass.barcodeKind)
+    }
+
+    @Test
+    fun `FinanceRepository parses Google Finance CSV, converts FX rates, and builds quote URLs`() {
+        val csv = """
+            Ticker,Exchange,Name,Shares,Cost,Price,Currency
+            GOOGL,NASDAQ,Alphabet Inc.,10,140.00,185.00,USD
+            NYSEARCA:VOO,,Vanguard S&P 500,5,400.00,520.00,USD
+        """.trimIndent()
+        val items = FinanceRepository.parseWatchlistCsv(csv)
+        assertEquals(2, items.size)
+        assertEquals("GOOGL", items[0].symbol)
+        assertEquals(450.0, items[0].gainLossAmount, 0.01)
+        assertEquals("VOO", items[1].symbol)
+        assertEquals("NYSEARCA", items[1].exchange)
+        assertTrue(items[0].googleFinanceUrl().contains("GOOGL%3ANASDAQ"))
+
+        val fx = FxRatesSnapshot(
+            baseCurrency = "USD",
+            date = "2026-12-30",
+            rates = mapOf("USD" to 1.0, "EUR" to 0.9, "GBP" to 0.8),
+            isLive = true
+        )
+        assertEquals(90.0, fx.convert(100.0, "USD", "EUR")!!, 0.01)
+        assertEquals(80.0, fx.convert(90.0, "EUR", "GBP")!!, 0.01)
     }
 
     // ---- Helpers ----

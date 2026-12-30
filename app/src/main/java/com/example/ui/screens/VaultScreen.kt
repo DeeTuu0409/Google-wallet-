@@ -20,10 +20,12 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.TrendingUp
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.Button
@@ -69,6 +71,8 @@ fun VaultScreen(
     onAddPass: () -> Unit,
     onImportAnyFile: () -> Unit,
     onOpenScanner: () -> Unit = {},
+    onOpenBarcodeScanner: () -> Unit = {},
+    onOpenFinanceHub: () -> Unit = {},
     onLockNow: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -99,7 +103,7 @@ fun VaultScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = "VaultPass",
+                                text = "Alt Vault",
                                 style = MaterialTheme.typography.headlineLarge,
                                 color = MaterialTheme.colorScheme.onBackground
                             )
@@ -134,12 +138,12 @@ fun VaultScreen(
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(
-                            onClick = onOpenScanner,
-                            modifier = Modifier.testTag("header_scan_button")
+                            onClick = onOpenBarcodeScanner,
+                            modifier = Modifier.testTag("header_qr_scanner_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.FileUpload,
-                                contentDescription = "Scan screenshots, emails & folders",
+                                imageVector = Icons.Outlined.QrCodeScanner,
+                                contentDescription = "Scan QR code or barcode",
                                 tint = MaterialTheme.colorScheme.primary
                             )
                         }
@@ -177,6 +181,66 @@ fun VaultScreen(
                     hideTotals = uiState.hideTotals,
                     onToggleHide = onToggleHideTotals
                 )
+            }
+
+            // Quick Actions: Live Scanner, Finance & FX Hub, Automated Migration
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onOpenBarcodeScanner,
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("vault_quick_scan_qr")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.QrCodeScanner,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("Scan QR", maxLines = 1, style = MaterialTheme.typography.labelLarge)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenFinanceHub,
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("vault_quick_finance")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.TrendingUp,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("Finance", maxLines = 1, style = MaterialTheme.typography.labelLarge)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenScanner,
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("vault_quick_migrate")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.FileUpload,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("Migrate", maxLines = 1, style = MaterialTheme.typography.labelLarge)
+                    }
+                }
             }
 
             // Search bar

@@ -303,7 +303,7 @@ fun FilesScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Tap 'Import Any File' above or use Android Share → VaultPass from any app.",
+                                text = "Tap 'Import Any File' above or use Android Share → Alt Vault from any app.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

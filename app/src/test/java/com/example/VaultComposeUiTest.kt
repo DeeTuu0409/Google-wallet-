@@ -18,10 +18,15 @@ import com.example.ai.AiChatUiState
 import com.example.ai.AiExtractUiState
 import com.example.data.BarcodeKind
 import com.example.data.DecryptedPass
+import com.example.data.FxRatesSnapshot
 import com.example.data.PassCategory
 import com.example.data.PassSource
 import com.example.data.ValueUnit
+import com.example.data.WatchlistItem
+import com.example.ui.UnitTotal
 import com.example.ui.VaultUiState
+import com.example.ui.screens.FinanceHubScreen
+import com.example.ui.screens.FinanceUiState
 import com.example.ui.screens.PassDetailScreen
 import com.example.ui.screens.PassEditorScreen
 import com.example.ui.screens.SecurityScreen
@@ -239,6 +244,50 @@ class VaultComposeUiTest {
         }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("80%").assertIsDisplayed()
+    }
+
+    @Test
+    fun `FinanceHubScreen shows converted totals, lookup, and watchlist`() {
+        var openedUrl = ""
+        val state = FinanceUiState(
+            watchlist = listOf(
+                WatchlistItem(
+                    symbol = "GOOGL",
+                    exchange = "NASDAQ",
+                    displayName = "Alphabet",
+                    shares = 2.0,
+                    costBasisPerShare = 150.0,
+                    currentPrice = 180.0
+                )
+            ),
+            fxRates = FxRatesSnapshot(
+                baseCurrency = "USD",
+                date = "2026-12-30",
+                rates = mapOf("USD" to 1.0, "EUR" to 0.9),
+                isLive = true
+            ),
+            homeCurrency = "EUR"
+        )
+        composeTestRule.setContent {
+            VaultPassTheme {
+                FinanceHubScreen(
+                    uiState = state,
+                    passCurrencyTotals = listOf(UnitTotal(ValueUnit.USD, 100.0, 1)),
+                    onBack = {},
+                    onRefreshFx = {},
+                    onHomeCurrencyChange = {},
+                    onAddWatchlistItem = {},
+                    onDeleteWatchlistItem = {},
+                    onImportCsv = {},
+                    onOpenUrl = { openedUrl = it }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("90.00 EUR").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("finance_hub_list").performScrollToNode(hasTestTag("finance_open_home_button"))
+        composeTestRule.onNodeWithTag("finance_open_home_button").performClick()
+        assertEquals("https://www.google.com/finance/", openedUrl)
     }
 
     private fun testPass(

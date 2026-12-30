@@ -58,7 +58,7 @@ object BiometricAuthHelper {
 
     fun authenticate(
         activity: FragmentActivity,
-        title: String = "Unlock VaultPass",
+        title: String = "Unlock Alt Vault",
         subtitle: String = "Verify your fingerprint, face, or screen lock to continue",
         onSuccess: () -> Unit,
         onError: (String) -> Unit

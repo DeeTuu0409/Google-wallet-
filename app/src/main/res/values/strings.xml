@@ -1,12 +1,12 @@
 <resources>
-    <string name="app_name">VaultPass</string>
+    <string name="app_name">Alt Vault</string>
     <string name="nav_vault">Vault</string>
     <string name="nav_files">Files</string>
     <string name="nav_ai">AI</string>
     <string name="nav_transfer">Transfer</string>
     <string name="nav_security">Security</string>
 
-    <string name="lock_title">VaultPass Locked</string>
+    <string name="lock_title">Alt Vault Locked</string>
     <string name="lock_subtitle">Authenticate to decrypt your passes, codes, and protected files.</string>
     <string name="lock_unlock_button">Unlock with Biometrics</string>
     <string name="lock_unlock_fallback">Unlock Vault</string>
@@ -25,7 +25,7 @@
     <string name="action_open_security_settings">Device Security Settings</string>
     <string name="action_open_biometric_enroll">Enroll Biometrics</string>
 
-    <string name="cd_vault_logo">VaultPass security shield icon</string>
+    <string name="cd_vault_logo">Alt Vault security shield icon</string>
     <string name="cd_hero_banner">Encrypted vault geometric background</string>
     <string name="cd_empty_vault">Illustration of an open secure obsidian vault drawer</string>
     <string name="cd_lock_vault">Lock vault now</string>
@@ -42,7 +42,7 @@
     <string name="cd_import_files">Import any file type</string>
     <string name="cd_share_file">Share item</string>
 
-    <string name="ai_screen_title">VaultPass AI</string>
+    <string name="ai_screen_title">Alt Vault AI</string>
     <string name="ai_screen_subtitle">Gemini · Encrypted opt-in assistant</string>
     <string name="ai_privacy_notice">Only the screenshot or text you choose to submit is sent to Gemini via Firebase AI Logic. Avoid full card numbers, CVVs, SSNs, or passwords.</string>
     <string name="ai_pick_screenshot">Pick Pass Screenshot</string>

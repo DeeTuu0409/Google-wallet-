@@ -1,5 +1,5 @@
 {
-  "name": "VaultPass",
+  "name": "Alt Vault",
   "description": "Hardware-encrypted digital pass vault for securing, organizing, and transferring passes and any file type with Google Wallet hardening guidance.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

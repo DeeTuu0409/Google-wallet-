@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "VaultPass"
+rootProject.name = "Alt Vault"
 
 include(":app")

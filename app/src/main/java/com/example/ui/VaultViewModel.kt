@@ -11,6 +11,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.DecryptedPass
 import com.example.data.FileCategory
+import com.example.data.FinanceRepository
 import com.example.data.GoogleWalletWebImporter
 import com.example.data.MigrationCandidate
 import com.example.data.MigrationScanSummary
@@ -24,9 +25,11 @@ import com.example.data.VaultFileItem
 import com.example.data.VaultPreferences
 import com.example.data.VaultRepository
 import com.example.data.VaultSettings
+import com.example.data.WatchlistItem
 import com.example.security.AuthAvailability
 import com.example.security.BiometricAuthHelper
 import com.example.security.VaultCrypto
+import com.example.ui.screens.FinanceUiState
 import com.example.ui.screens.MigrationScannerUiState
 import com.example.ui.screens.WalletWebUiState
 import kotlinx.coroutines.Dispatchers
@@ -84,21 +87,21 @@ object WalletChecklistCatalog {
         HardeningStep(
             id = "tx_loyalty_qr",
             title = "Transfer loyalty, gym, and membership barcodes",
-            description = "Screenshot each barcode or save its number in Google Wallet, then import the image or code here—VaultPass auto-decodes QR, Aztec, PDF417, and Code 128.",
+            description = "Screenshot each barcode or save its number in Google Wallet, then import the image or code here—Alt Vault auto-decodes QR, Aztec, PDF417, and Code 128.",
             group = "Transfer All Passes & Info",
             isHighPriority = true
         ),
         HardeningStep(
             id = "tx_tickets_pkpass",
             title = "Import boarding passes, tickets, and .pkpass bundles",
-            description = "Use 'Import Any File' or Share → VaultPass from Gmail, Files, or Drive to encrypt .pkpass, .pkpasses, PDFs, JSON, CSV, or calendar tickets.",
+            description = "Use 'Import Any File' or Share → Alt Vault from Gmail, Files, or Drive to encrypt .pkpass, .pkpasses, PDFs, JSON, CSV, or calendar tickets.",
             group = "Transfer All Passes & Info",
             isHighPriority = true
         ),
         HardeningStep(
             id = "tx_docs_any",
             title = "Move sensitive IDs, receipts, and recovery files",
-            description = "VaultPass accepts every file type (*/*). Store PDFs, photos, archives, keys, or notes with AES-256-GCM encryption and SHA-256 verification.",
+            description = "Alt Vault accepts every file type (*/*). Store PDFs, photos, archives, keys, or notes with AES-256-GCM encryption and SHA-256 verification.",
             group = "Transfer All Passes & Info"
         ),
         HardeningStep(
@@ -244,6 +247,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _walletWebState = MutableStateFlow(WalletWebUiState())
     val walletWebState: StateFlow<WalletWebUiState> = _walletWebState.asStateFlow()
+
+    private val _financeState = MutableStateFlow(FinanceUiState())
+    val financeState: StateFlow<FinanceUiState> = _financeState.asStateFlow()
 
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarEvents = _snackbarEvents.asSharedFlow()
@@ -420,6 +426,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         _selectedPassId.value = null
         _selectedFileId.value = null
         _selectedFilePreview.value = null
+        _financeState.update { it.copy(watchlist = emptyList()) }
         UniversalFileImporter.clearPreviewCache(getApplication())
     }
 
@@ -428,6 +435,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         _isAuthenticating.value = false
         viewModelScope.launch {
             decryptCurrentEntities()
+            loadWatchlistInternal()
             val pending = _pendingSharedUris.value
             if (pending.isNotEmpty()) {
                 _pendingSharedUris.value = emptyList()
@@ -711,7 +719,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 successCount > 0 && extractedTotal > 0 ->
                     "Encrypted $successCount file${if (successCount > 1) "s" else ""} & extracted $extractedTotal pass${if (extractedTotal > 1) "es" else ""}"
                 successCount > 0 ->
-                    "Encrypted $successCount file${if (successCount > 1) "s" else ""} in VaultPass"
+                    "Encrypted $successCount file${if (successCount > 1) "s" else ""} in Alt Vault"
                 else -> lastError ?: "No files imported"
             }
             _snackbarEvents.tryEmit(msg)
@@ -948,7 +956,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 progressText = "",
                 progressFraction = 0f
             )
-            _snackbarEvents.tryEmit("Encrypted & transferred $importedCount pass${if (importedCount == 1) "" else "es"} to VaultPass")
+            _snackbarEvents.tryEmit("Encrypted & transferred $importedCount pass${if (importedCount == 1) "" else "es"} to Alt Vault")
         }
     }
 
@@ -956,10 +964,89 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         _migrationState.value = MigrationScannerUiState()
     }
 
+    fun loadWatchlistIfNeeded() {
+        if (_financeState.value.watchlist.isEmpty() && !_isLocked.value) {
+            viewModelScope.launch { loadWatchlistInternal() }
+        }
+        if (_financeState.value.fxRates == null && !_financeState.value.isLoadingFx) {
+            refreshFxRates(_financeState.value.homeCurrency)
+        }
+    }
+
+    private suspend fun loadWatchlistInternal() {
+        val loaded = FinanceRepository.loadWatchlist(getApplication())
+        _financeState.update { it.copy(watchlist = loaded) }
+    }
+
+    fun refreshFxRates(baseCurrency: String = _financeState.value.homeCurrency) {
+        viewModelScope.launch {
+            _financeState.update { it.copy(isLoadingFx = true) }
+            val snapshot = FinanceRepository.fetchFxRates(getApplication(), baseCurrency)
+            _financeState.update {
+                it.copy(fxRates = snapshot, isLoadingFx = false)
+            }
+            if (!snapshot.isLive) {
+                _snackbarEvents.tryEmit("Showing offline FX data (no network)")
+            }
+        }
+    }
+
+    fun setHomeCurrency(code: String) {
+        _financeState.update { it.copy(homeCurrency = code) }
+        refreshFxRates(code)
+    }
+
+    fun addWatchlistItem(item: WatchlistItem) {
+        viewModelScope.launch {
+            val updated = (_financeState.value.watchlist.filterNot {
+                it.symbol.equals(item.symbol, true) && it.exchange.equals(item.exchange, true)
+            } + item).sortedBy { it.symbol }
+            runCatching { FinanceRepository.saveWatchlist(getApplication(), updated) }
+                .onSuccess {
+                    _financeState.update { it.copy(watchlist = updated) }
+                    _snackbarEvents.tryEmit("Encrypted & added ${item.symbol} to watchlist")
+                }
+                .onFailure {
+                    _snackbarEvents.tryEmit("Could not save ticker: ${it.message}")
+                }
+        }
+    }
+
+    fun removeWatchlistItem(id: String) {
+        viewModelScope.launch {
+            val updated = _financeState.value.watchlist.filterNot { it.id == id }
+            runCatching { FinanceRepository.saveWatchlist(getApplication(), updated) }
+            _financeState.update { it.copy(watchlist = updated) }
+        }
+    }
+
+    fun importWatchlistCsv(uri: Uri) {
+        viewModelScope.launch {
+            val imported = withContext(Dispatchers.IO) {
+                runCatching {
+                    getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
+                        input.bufferedReader(Charsets.UTF_8).readText()
+                    }?.let { FinanceRepository.parseWatchlistCsv(it) }
+                }.getOrNull().orEmpty()
+            }
+            if (imported.isEmpty()) {
+                _snackbarEvents.tryEmit("No tickers found in CSV (expected Symbol/Ticker column)")
+                return@launch
+            }
+            val merged = (_financeState.value.watchlist + imported)
+                .distinctBy { "${it.symbol.uppercase()}:${it.exchange.uppercase()}" }
+                .sortedBy { it.symbol }
+            runCatching { FinanceRepository.saveWatchlist(getApplication(), merged) }
+            _financeState.update { it.copy(watchlist = merged) }
+            _snackbarEvents.tryEmit("Imported & encrypted ${imported.size} ticker${if (imported.size == 1) "" else "s"}")
+        }
+    }
+
     fun wipeAllData() {
         viewModelScope.launch {
             clipboardClearJob?.cancel()
             repository.wipeAllVaultData()
+            FinanceRepository.clearWatchlistFile(getApplication())
             _decryptedPasses.value = emptyList()
             _selectedPassId.value = null
             _selectedFileId.value = null
@@ -968,6 +1055,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             _pendingSharedTexts.value = emptyList()
             _migrationState.value = MigrationScannerUiState()
             _walletWebState.value = WalletWebUiState()
+            _financeState.value = FinanceUiState()
             _snackbarEvents.tryEmit("All vault passes & encrypted files erased")
         }
     }

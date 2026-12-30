@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.rounded.PushPin
@@ -549,6 +550,7 @@ fun PassEditorScreen(
     existingPass: DecryptedPass?,
     onBack: () -> Unit,
     onSave: (DecryptedPass) -> Unit,
+    onScanBarcode: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
@@ -702,6 +704,20 @@ fun PassEditorScreen(
                 onValueChange = { primaryValue = it },
                 label = { Text("Barcode Data / Card Number") },
                 singleLine = true,
+                trailingIcon = if (onScanBarcode != null) {
+                    {
+                        IconButton(
+                            onClick = onScanBarcode,
+                            modifier = Modifier.testTag("editor_scan_barcode_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.QrCodeScanner,
+                                contentDescription = "Scan barcode or QR code",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                } else null,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("editor_code_input")

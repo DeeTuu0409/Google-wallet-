@@ -77,6 +77,8 @@ import com.example.ui.components.BackupPasswordDialog
 import com.example.ui.components.VaultLockOverlay
 import com.example.ui.screens.FileDetailScreen
 import com.example.ui.screens.FilesScreen
+import com.example.ui.screens.FinanceHubScreen
+import com.example.ui.screens.LiveBarcodeScannerScreen
 import com.example.ui.screens.MigrationWizardScreen
 import com.example.ui.screens.PassDetailScreen
 import com.example.ui.screens.PassEditorScreen
@@ -216,8 +218,11 @@ private fun VaultPassAppRoot(
     var showEditor by remember { mutableStateOf(false) }
     var showMigrationWizard by remember { mutableStateOf(false) }
     var showWalletWebImport by remember { mutableStateOf(false) }
+    var showBarcodeScanner by remember { mutableStateOf(false) }
+    var showFinanceHub by remember { mutableStateOf(false) }
     val migrationState by viewModel.migrationState.collectAsStateWithLifecycle()
     val walletWebState by viewModel.walletWebState.collectAsStateWithLifecycle()
+    val financeState by viewModel.financeState.collectAsStateWithLifecycle()
 
     LaunchedEffect(walletWebState.importEventId) {
         if (walletWebState.importEventId > 0L && walletWebState.candidates.isNotEmpty() && !showWalletWebImport) {
@@ -251,6 +256,15 @@ private fun VaultPassAppRoot(
     ) { uris ->
         if (uris.isNotEmpty()) {
             viewModel.importWalletTakeoutFiles(uris)
+        }
+    }
+
+    // Zero-permission CSV importer for Google Sheets / Google Finance watchlist
+    val watchlistCsvPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importWatchlistCsv(uri)
         }
     }
 
@@ -417,7 +431,7 @@ private fun VaultPassAppRoot(
             snackbarHost = { SnackbarHost(snackbarHostState) },
             floatingActionButton = {
                 AnimatedVisibility(
-                    visible = activeTab == VaultTab.VAULT && !showEditor && !showMigrationWizard && !showWalletWebImport && selectedPass == null && selectedFile == null,
+                    visible = activeTab == VaultTab.VAULT && !showEditor && !showMigrationWizard && !showWalletWebImport && !showBarcodeScanner && !showFinanceHub && selectedPass == null && selectedFile == null,
                     enter = fadeIn(),
                     exit = fadeOut()
                 ) {
@@ -435,7 +449,7 @@ private fun VaultPassAppRoot(
                 }
             },
             bottomBar = {
-                if (!useNavRail && !showEditor && !showMigrationWizard && !showWalletWebImport && selectedPass == null && selectedFile == null) {
+                if (!useNavRail && !showEditor && !showMigrationWizard && !showWalletWebImport && !showBarcodeScanner && !showFinanceHub && selectedPass == null && selectedFile == null) {
                     NavigationBar(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                     ) {
@@ -463,7 +477,7 @@ private fun VaultPassAppRoot(
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                if (useNavRail && !showEditor && !showMigrationWizard && !showWalletWebImport && selectedPass == null && selectedFile == null) {
+                if (useNavRail && !showEditor && !showMigrationWizard && !showWalletWebImport && !showBarcodeScanner && !showFinanceHub && selectedPass == null && selectedFile == null) {
                     NavigationRail(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                     ) {
@@ -487,6 +501,50 @@ private fun VaultPassAppRoot(
 
                 Box(modifier = Modifier.weight(1f).fillMaxSize()) {
                     when {
+                        showBarcodeScanner -> {
+                            LiveBarcodeScannerScreen(
+                                onBack = { showBarcodeScanner = false },
+                                onUseScannedPass = { scannedPass ->
+                                    showBarcodeScanner = false
+                                    editingPass = if (editingPass != null) {
+                                        editingPass!!.copy(
+                                            primaryValue = scannedPass.primaryValue,
+                                            barcodeKind = scannedPass.barcodeKind
+                                        )
+                                    } else {
+                                        scannedPass
+                                    }
+                                    showEditor = true
+                                },
+                                onUseWalletLink = { raw ->
+                                    showBarcodeScanner = false
+                                    viewModel.handleIncomingSharedText(raw)
+                                    showWalletWebImport = true
+                                },
+                                onCopyCode = viewModel::copySensitive,
+                                onMessage = viewModel::emitMessage
+                            )
+                        }
+                        showFinanceHub -> {
+                            LaunchedEffect(Unit) {
+                                viewModel.loadWatchlistIfNeeded()
+                            }
+                            FinanceHubScreen(
+                                uiState = financeState,
+                                passCurrencyTotals = uiState.allPassTotalsByUnit.filter { it.unit.isCurrency },
+                                onBack = { showFinanceHub = false },
+                                onRefreshFx = viewModel::refreshFxRates,
+                                onHomeCurrencyChange = viewModel::setHomeCurrency,
+                                onAddWatchlistItem = viewModel::addWatchlistItem,
+                                onDeleteWatchlistItem = viewModel::removeWatchlistItem,
+                                onImportCsv = {
+                                    watchlistCsvPickerLauncher.launch(arrayOf("text/*", "application/csv", "*/*"))
+                                },
+                                onOpenUrl = { url ->
+                                    openExternalUrl(url, "Could not open Google Finance")
+                                }
+                            )
+                        }
                         showWalletWebImport -> {
                             WalletWebImportScreen(
                                 uiState = walletWebState,
@@ -563,7 +621,8 @@ private fun VaultPassAppRoot(
                                     viewModel.savePass(updated)
                                     showEditor = false
                                     editingPass = null
-                                }
+                                },
+                                onScanBarcode = { showBarcodeScanner = true }
                             )
                         }
                         selectedFile != null -> {
@@ -674,6 +733,8 @@ private fun VaultPassAppRoot(
                                     },
                                     onImportAnyFile = { importAnyFilesLauncher.launch(arrayOf("*/*")) },
                                     onOpenScanner = { showMigrationWizard = true },
+                                    onOpenBarcodeScanner = { showBarcodeScanner = true },
+                                    onOpenFinanceHub = { showFinanceHub = true },
                                     onLockNow = viewModel::lockNow
                                 )
                                 VaultTab.FILES -> FilesScreen(
@@ -757,7 +818,7 @@ private fun VaultPassAppRoot(
                                     SecurityScreen(
                                         uiState = uiState,
                                         onToggleBiometric = { en ->
-                                            requireAuthForDowngrade(en, "Authenticate to turn off VaultPass lock") {
+                                            requireAuthForDowngrade(en, "Authenticate to turn off Alt Vault lock") {
                                                 viewModel.setBiometricLock(en)
                                             }
                                         },
